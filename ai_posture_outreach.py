@@ -21,6 +21,10 @@ BLOCKLIST = DomainBlocklist.from_json_file(
 NOMADIK_SITE_URL = "https://nomadik.site"
 BRIEFING_URL = "https://nomadik.site/blog/governed-ai-mcp-security-boundaries"
 DNS_BRIEFING_URL = "https://nomadik.site/blog/api-dns-drift-exposure-monitoring"
+AI_MCP_KEYWORDS: tuple[str, ...] = (
+    "mcp", "model context protocol", "ai ", "llm", "agent",
+    "tool", "sse", "openapi", "swagger", "graphql", "cors",
+)
 SENDER_EMAIL = "outreach@nomadik.site"
 
 EXCLUDED_DOMAINS: set[str] = {"nomadik.site"}
@@ -233,6 +237,12 @@ def _extract_bullets(audit: Any) -> list[str]:
     return []
 
 
+def _select_briefing_url(bullets: list[str]) -> tuple[str, bool]:
+    joined = " ".join(str(b).lower() for b in bullets)
+    has_ai_mcp = any(kw in joined for kw in AI_MCP_KEYWORDS)
+    return (BRIEFING_URL, True) if has_ai_mcp else (DNS_BRIEFING_URL, False)
+
+
 def build_brevo_payload(lead, audit=None, domain=None, combined_bullets=None):
     target_domain = normalize_domain(domain or lead.get("domain", ""))
     recipient_email = (lead.get("email") or "").strip().lower()
@@ -244,30 +254,38 @@ def build_brevo_payload(lead, audit=None, domain=None, combined_bullets=None):
     if not bullets:
         return None
     nl = chr(10)
-    formatted_bullets = (nl + "- ").join([""] + [str(b) for b in bullets[:4]]).strip()
+    top_bullets = [str(b) for b in bullets[:4]]
+    briefing_url, is_ai_mcp = _select_briefing_url(top_bullets)
+    formatted_bullets = (nl + "- ").join([""] + top_bullets).strip()
     first_name = lead.get("first_name") or "there"
     company = lead.get("company") or target_domain
+    if is_ai_mcp:
+        intro_line = f"Perimeter and AI/API posture review for {target_domain} ({company}) flagged:"
+        subject_line = f"{target_domain} - perimeter & AI/API posture findings"
+    else:
+        intro_line = f"External DNS and web-security posture review for {target_domain} ({company}) flagged:"
+        subject_line = f"{target_domain} - DNS & web-header drift findings"
     text_body = nl.join([
         f"Hi {first_name},",
         "",
-        f"Perimeter and AI/API posture review for {target_domain} ({company}) flagged:",
+        intro_line,
         formatted_bullets,
         "",
-        f"Engineering note: {BRIEFING_URL}",
+        f"Engineering note: {briefing_url}",
         f"Nomadik Security Operations: {NOMADIK_SITE_URL}",
         "",
         "-- Kalen Vandenbos, Nomadik Security Operations",
     ])
     payload = {
         "sender": {"name": "Kalen Vandenbos", "email": SENDER_EMAIL},
-        "subject": f"{target_domain} - perimeter & AI/API posture findings",
+        "subject": subject_line,
         "textContent": text_body,
         "params": {
             "DOMAIN": target_domain,
             "COMPANY": company,
             "FIRST_NAME": first_name,
             "FINDINGS_LIST": formatted_bullets,
-            "BRIEFING_URL": BRIEFING_URL,
+            "BRIEFING_URL": briefing_url,
             "SITE_URL": NOMADIK_SITE_URL,
         },
     }
