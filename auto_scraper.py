@@ -36,6 +36,7 @@ BLOCKLIST = DomainBlocklist.from_json_file(
 
 BASE_DIR = Path(__file__).resolve().parent
 load_dotenv(BASE_DIR / ".env")
+
 DB_PATH = Path(os.getenv("LEADS_DB_PATH", BASE_DIR / "leads.db"))
 LOG_PATH = Path(os.getenv("SCRAPER_LOG_PATH", BASE_DIR / "scraper.log"))
 PROSPECTS_FILE = Path(os.getenv("PROSPECTS_FILE", BASE_DIR / "prospects.json"))
@@ -203,6 +204,7 @@ EXCLUDED_DOMAINS = {
 
 NON_PROD_LABELS = {"staging", "stage", "dev", "test", "qa", "uat", "sandbox"}
 PREFERRED_PREFIXES = ("contact@", "office@", "service@", "support@", "admin@", "hello@", "info@")
+EXCLUDED_EMAIL_PREFIXES = ("security@", "abuse@", "postmaster@", "hostmaster@", "noc@", "noreply@", "no-reply@")
 GENERIC_TITLES = {
     "welcome",
     "welcome!",
@@ -286,12 +288,13 @@ def _clean_company_name(raw_name: str, domain: str) -> str:
 
 
 def enrich_domain_metadata(domain: str, timeout: float = 4.5) -> tuple[str, str]:
-    """Fetch homepage and /contact to extract (company_name, verified_on_site_email)."""
+    """Fetch homepage and common contact/legal pages to extract (company_name, verified_on_site_email)."""
     found_emails: set[str] = set()
     raw_company_name = ""
     email_pattern = re.compile(r"[a-zA-Z0-9._%+-]+@" + re.escape(domain), re.I)
 
-    for path in ("", "/contact", "/contact-us"):
+    probe_paths = ("", "/contact", "/contact-us", "/about", "/privacy", "/terms")
+    for path in probe_paths:
         url = f"https://{domain}{path}"
         try:
             req = Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; NomadikAudit/1.0)"})
@@ -300,20 +303,22 @@ def enrich_domain_metadata(domain: str, timeout: float = 4.5) -> tuple[str, str]
         except Exception:
             continue
 
+        decoded_html = html_lib.unescape(raw_html)
+
         if not raw_company_name:
             og_match = re.search(
                 r'<meta[^>]+property=["\']og:site_name["\'][^>]+content=["\']([^"\']+)["\']',
-                raw_html,
+                decoded_html,
                 re.I,
             )
             if og_match:
-                candidate_name = html_lib.unescape(og_match.group(1)).strip()
+                candidate_name = og_match.group(1).strip()
                 if candidate_name.lower() not in GENERIC_TITLES:
                     raw_company_name = candidate_name
         if not raw_company_name:
-            title_match = re.search(r"<title[^>]*>(.*?)</title>", raw_html, re.I | re.S)
+            title_match = re.search(r"<title[^>]*>(.*?)</title>", decoded_html, re.I | re.S)
             if title_match:
-                raw_title = re.sub(r"\s+", " ", html_lib.unescape(title_match.group(1))).strip()
+                raw_title = re.sub(r"\s+", " ", title_match.group(1)).strip()
                 parts = [p.strip() for p in re.split(r"\s*[|\-–—:]\s*", raw_title) if p.strip()]
                 for part in parts:
                     if part.lower() not in GENERIC_TITLES and not part.lower().startswith("welcome to "):
@@ -322,10 +327,12 @@ def enrich_domain_metadata(domain: str, timeout: float = 4.5) -> tuple[str, str]
                 if not raw_company_name and parts:
                     raw_company_name = parts[0]
 
-        for match in email_pattern.findall(raw_html):
+        for match in email_pattern.findall(decoded_html):
             cleaned = match.lower().strip(".")
-            if EMAIL_RE.match(cleaned) and not cleaned.endswith(
-                (".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")
+            if (
+                EMAIL_RE.match(cleaned)
+                and not cleaned.startswith(EXCLUDED_EMAIL_PREFIXES)
+                and not cleaned.endswith((".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"))
             ):
                 found_emails.add(cleaned)
 
