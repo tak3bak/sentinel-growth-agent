@@ -18,7 +18,7 @@ BLOCKLIST = DomainBlocklist.from_json_file(
     "config/blocklist.json", db_path="data/scraper_cooldowns.sqlite"
 )
 
-NOMADIK_SITE_URL = "https://nomadik.site"
+NOMADIK_SITE_URL = "https://nomadik.site/teardown"
 BRIEFING_URL = "https://nomadik.site/blog/governed-ai-mcp-security-boundaries"
 DNS_BRIEFING_URL = "https://nomadik.site/blog/api-dns-drift-exposure-monitoring"
 AI_MCP_KEYWORDS: tuple[str, ...] = (
@@ -336,7 +336,7 @@ def build_brevo_payload(lead, audit=None, domain=None, combined_bullets=None):
         formatted_bullets,
         "",
         f"Engineering note: {briefing_url}",
-        f"Nomadik Security Operations: {NOMADIK_SITE_URL}",
+        f"72-Hour External Exposure & AI Posture Teardown ($299, 100% credited or refunded): https://nomadik.site/teardown",
         "",
         "-- Kalen Vandenbos, Nomadik Security Operations",
     ])

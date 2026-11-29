@@ -30,7 +30,7 @@ def draft_reply(company, domain, incoming_text):
     prompt = (
         f"You are Kalen Vandenbos at Nomadik Security Operations (nomadik.site). "
         f"A prospect from {company} ({domain}) replied to our security audit:\n---\n{incoming_text}\n---\n"
-        "Write a concise, helpful plain-text reply (under 100 words). Include our checkout link https://nomadik.site "
+        "Write a concise, helpful plain-text reply (under 100 words). Offer our $299 72-Hour External Exposure & AI Posture Teardown (100% credited to any retainer or refunded if clean) at https://nomadik.site/teardown "
         "and tiers ($99/mo Core, $299/mo Compliance, $499/mo Active Defense, $1,299/mo Enterprise, or $500 Security Audit) if they ask about pricing. "
         "No placeholders, no HTML. Sign off: Kalen Vandenbos / Nomadik Security Operations."
     )

@@ -18,7 +18,7 @@ for domain, email, subj_co, greet_co, benefit in LEADS:
     body = (
         f"Hi {greet_co} Team,\n\n"
         f"Quick follow-up on the perimeter report I sent over for {domain}\u2014wanted to make sure the DMARC/SPF alignment and exposed web-header notes made sense on your end.\n\n"
-        f"Hardening those records {benefit}. We can deploy the full fix this week with zero downtime: https://nomadik.site/#tiers\n\n"
+        f"Hardening those records {benefit}. We can deploy the full fix this week with zero downtime: https://nomadik.site/teardown\n\n"
         "Reply here if you'd like me to walk through the specific DNS records first.\n\n"
         "Best regards,\nKalen Vandenbos\nNomadik Security Operations\noutreach@nomadik.site"
     )
