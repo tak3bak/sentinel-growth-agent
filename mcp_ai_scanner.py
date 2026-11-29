@@ -26,7 +26,6 @@ BLOCKLIST = DomainBlocklist.from_json_file(
     "config/blocklist.json", db_path="data/scraper_cooldowns.sqlite"
 )
 
-
 MCP_PATHS: tuple[str, ...] = (
     "/.well-known/mcp/server-card.json",
     "/.well-known/mcp.json",
@@ -51,7 +50,7 @@ OPENAPI_PATHS: tuple[str, ...] = (
     "/docs",
 )
 
-SUBDOMAIN_PREFIXES: tuple[str, ...] = ("", "api.", "mcp.", "ai.")
+SUBDOMAIN_PREFIXES: tuple[str, ...] = ("", "api.", "mcp.", "ai.", "agent.")
 
 UNTRUSTED_ORIGIN = "https://evil-audit-probe.invalid"
 USER_AGENT = "NomadikSecuritySentinel-PostureAudit/1.0 (+https://nomadik.site)"
@@ -229,20 +228,29 @@ def _evaluate_cors(headers: httpx.Headers, url: str) -> Finding | None:
 
 
 def _dedupe_host_findings(host: str, findings: list[Finding]) -> list[Finding]:
-    """Collapse repeated wildcard-CORS (*) low findings on a single host into one summary finding."""
+    """Collapse repeated wildcard-CORS (*) low findings and duplicate (category, url) entries."""
     deduped: list[Finding] = []
     wildcard_urls: list[str] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    rank = {"high": 0, "medium": 1, "low": 2}
 
-    for f in findings:
+    ordered = sorted(findings, key=lambda f: rank.get(f.severity, 9))
+    for f in ordered:
         is_wildcard_low = (
             f.category == "permissive_cors"
             and f.severity == "low"
             and f.evidence.get("access_control_allow_origin") == "*"
         )
         if is_wildcard_low:
-            wildcard_urls.append(f.url)
-        else:
-            deduped.append(f)
+            if f.url not in wildcard_urls:
+                wildcard_urls.append(f.url)
+            continue
+
+        key = (f.category, f.url)
+        if key in seen_pairs:
+            continue
+        seen_pairs.add(key)
+        deduped.append(f)
 
     if wildcard_urls:
         sample_url = wildcard_urls[0]
@@ -318,6 +326,7 @@ class AsyncMcpAiScanner:
         if resp.status_code not in (200, 202):
             return None
 
+        session_id = resp.headers.get("mcp-session-id", "").strip()
         text = resp.text
         if "data:" in text and "jsonrpc" in text:
             match = re.search(r"data:\s*(\{.*\})", text)
@@ -330,12 +339,17 @@ class AsyncMcpAiScanner:
             server_info = result.get("serverInfo", {})
             server_name = server_info.get("name", "unknown-mcp-server")
             proto = result.get("protocolVersion", "unknown")
+            session_note = ", session issued" if session_id else ""
             return Finding(
                 category="mcp_exposure",
                 severity="high",
                 url=url,
-                summary=f"Unauthenticated MCP server responded to JSON-RPC initialize ({server_name}, protocol {proto})",
-                evidence={"server_info": server_info, "capabilities": result.get("capabilities", {})},
+                summary=f"Unauthenticated MCP server responded to JSON-RPC initialize ({server_name}, protocol {proto}{session_note})",
+                evidence={
+                    "server_info": server_info,
+                    "capabilities": result.get("capabilities", {}),
+                    "session_issued": bool(session_id),
+                },
             )
         return None
 
@@ -433,7 +447,11 @@ class AsyncMcpAiScanner:
             return DomainAuditResult(domain=raw_domain, scanned_at=scanned_at, error="invalid_domain")
         decision = BLOCKLIST.check(domain)
         if decision.blocked:
-            return DomainAuditResult(domain=domain, scanned_at=scanned_at, error=f"blocklisted:{decision.reason or "blocked"}")
+            return DomainAuditResult(
+                domain=domain,
+                scanned_at=scanned_at,
+                error=f"blocklisted:{decision.reason or 'blocked'}",
+            )
 
         prefixes = SUBDOMAIN_PREFIXES if self.check_subdomains else ("",)
         hosts = [f"{prefix}{domain}" for prefix in prefixes]

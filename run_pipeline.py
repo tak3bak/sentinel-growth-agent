@@ -11,6 +11,8 @@ import argparse
 import asyncio
 import json
 import os
+import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -54,9 +56,34 @@ def is_sendable_lead(payload: dict[str, Any], excluded_domains: set[str]) -> boo
     return True
 
 
+def _mark_lead_dispatched(db_path: str, domain: str) -> None:
+    if not domain or not Path(db_path).exists():
+        return
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    try:
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(leads)").fetchall()}
+        if "status" not in cols or "domain" not in cols:
+            return
+        if "updated_at" in cols:
+            conn.execute(
+                "UPDATE leads SET status='DISPATCHED', updated_at=? WHERE LOWER(domain)=? AND status='PENDING'",
+                (now, domain.lower()),
+            )
+        else:
+            conn.execute(
+                "UPDATE leads SET status='DISPATCHED' WHERE LOWER(domain)=? AND status='PENDING'",
+                (domain.lower(),),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 async def dispatch_brevo_payloads(
     payloads: list[dict[str, Any]],
     api_key: str,
+    db_path: str = "leads.db",
     dry_run: bool = True,
 ) -> dict[str, Any]:
     sent: list[dict[str, Any]] = []
@@ -87,6 +114,9 @@ async def dispatch_brevo_payloads(
                 "textContent": item["textContent"],
             }
             resp = await client.post(BREVO_SMTP_URL, headers=headers, json=body)
+            domain = str(item.get("params", {}).get("DOMAIN", "")).strip().lower()
+            if resp.status_code in (200, 201, 202) and domain:
+                _mark_lead_dispatched(db_path, domain)
             sent.append(
                 {
                     "to": [r["email"] for r in item["to"]],
@@ -108,7 +138,6 @@ async def dispatch_brevo_payloads(
 
 async def main(argv: list[str] | None = None) -> None:
     load_dotenv_if_present()
-
     parser = argparse.ArgumentParser(description="Run Sentinel AI posture scan and outreach pipeline.")
     parser.add_argument("--db", default="leads.db", help="Path to leads SQLite database")
     parser.add_argument("--limit", type=int, default=25, help="Max domains to pull from leads.db")
@@ -129,6 +158,7 @@ async def main(argv: list[str] | None = None) -> None:
     dispatch_report = await dispatch_brevo_payloads(
         filtered_payloads,
         api_key=api_key,
+        db_path=args.db,
         dry_run=not can_send,
     )
 

@@ -98,7 +98,7 @@ def _query_txt_records(qname: str) -> list[str]:
                 timeout=5,
                 check=False,
             )
-            lines = [line.strip().strip("\"") for line in proc.stdout.splitlines() if line.strip()]
+            lines = [line.strip().strip('"') for line in proc.stdout.splitlines() if line.strip()]
             return [line for line in lines if not line.startswith(";")]
         except Exception:
             return []
@@ -137,6 +137,65 @@ async def check_perimeter_posture(domain: str, client: httpx.AsyncClient) -> lis
     return findings
 
 
+def _lookup_leads_by_domains(db_path: str, domains: list[str]) -> dict[str, dict[str, str]]:
+    if not domains:
+        return {}
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        tables = {
+            r["name"]
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        if "leads" not in tables:
+            return {}
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(leads)").fetchall()}
+        if "domain" not in cols:
+            return {}
+
+        select_cols = ["domain"]
+        for optional in ("email", "contact_email", "first_name", "company", "company_name", "status"):
+            if optional in cols:
+                select_cols.append(optional)
+
+        rows = conn.execute(
+            f"SELECT {', '.join(select_cols)} FROM leads WHERE domain IS NOT NULL AND TRIM(domain) != ''"
+        ).fetchall()
+
+        target_set = {normalize_domain(d) for d in domains if normalize_domain(d)}
+        matched: dict[str, dict[str, str]] = {}
+        for row in rows:
+            dom = normalize_domain(str(row["domain"]))
+            if dom not in target_set or dom in matched:
+                continue
+            email = ""
+            for em_col in ("email", "contact_email"):
+                if em_col in cols and row[em_col]:
+                    email = str(row[em_col]).strip().lower()
+                    break
+            company = dom
+            for co_col in ("company_name", "company"):
+                if co_col in cols and row[co_col]:
+                    company = str(row[co_col]).strip()
+                    break
+            first_name = (
+                str(row["first_name"]).strip()
+                if "first_name" in cols and row["first_name"]
+                else "there"
+            )
+            status = str(row["status"]).strip() if "status" in cols and row["status"] else ""
+            matched[dom] = {
+                "domain": dom,
+                "email": email,
+                "first_name": first_name,
+                "company": company,
+                "status": status,
+            }
+        return matched
+    finally:
+        conn.close()
+
+
 def load_pending_domains(
     db_path: str = "leads.db",
     limit: int = 25,
@@ -166,7 +225,7 @@ def load_pending_domains(
             }
 
         select_cols = ["domain"]
-        for optional in ("email", "first_name", "company", "status"):
+        for optional in ("email", "contact_email", "first_name", "company", "company_name", "status"):
             if optional in cols:
                 select_cols.append(optional)
 
@@ -187,18 +246,23 @@ def load_pending_domains(
             if not dom or dom in seen or dom in audited_domains:
                 continue
 
-            email = str(row["email"]).strip().lower() if "email" in cols and row["email"] else ""
+            email = ""
+            for em_col in ("email", "contact_email"):
+                if em_col in cols and row[em_col]:
+                    email = str(row[em_col]).strip().lower()
+                    break
+
             status = str(row["status"]).strip() if "status" in cols and row["status"] else ""
             first_name = (
                 str(row["first_name"]).strip()
                 if "first_name" in cols and row["first_name"]
                 else "there"
             )
-            company = (
-                str(row["company"]).strip()
-                if "company" in cols and row["company"]
-                else dom
-            )
+            company = dom
+            for co_col in ("company_name", "company"):
+                if co_col in cols and row[co_col]:
+                    company = str(row[co_col]).strip()
+                    break
 
             if not _is_commercial_lead(dom, email, status):
                 continue
@@ -315,6 +379,7 @@ def _derive_highest_severity(ai_audit: DomainAuditResult | None, combined_bullet
             return best_label
     return "medium" if combined_bullets else None
 
+
 def _persist_combined_bullets(
     db_path: str,
     domain: str,
@@ -351,6 +416,7 @@ def _persist_combined_bullets(
     finally:
         conn.close()
 
+
 async def run_batch(
     db_path: str = "leads.db",
     explicit_domains: list[str] | None = None,
@@ -358,16 +424,20 @@ async def run_batch(
     force_rescan: bool = False,
 ) -> list[dict[str, Any]]:
     if explicit_domains:
+        normalized = [normalize_domain(d) for d in explicit_domains if normalize_domain(d)]
+        db_lookup = _lookup_leads_by_domains(db_path, normalized)
         leads = [
-            {
-                "domain": normalize_domain(d),
-                "first_name": "there",
-                "company": normalize_domain(d),
-                "email": "",
-                "status": "",
-            }
-            for d in explicit_domains
-            if normalize_domain(d)
+            db_lookup.get(
+                dom,
+                {
+                    "domain": dom,
+                    "first_name": "there",
+                    "company": dom,
+                    "email": "",
+                    "status": "",
+                },
+            )
+            for dom in normalized
         ]
     else:
         leads = load_pending_domains(db_path=db_path, limit=limit, force_rescan=force_rescan)
