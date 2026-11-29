@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 auto_scraper.py
-Discovers real, DNS-resolvable SMB prospect domains from search-backed local queries,
+Discovers real, DNS-resolvable prospect domains from search-backed queries,
 Certificate Transparency feeds, and SEED_DOMAINS / PROSPECTS_FILE overrides, enriches
 company names and verified on-site contact emails concurrently, syncs Brevo hard bounces,
 and filters out synthetic, placeholder, staging, and internal domains.
@@ -39,10 +39,12 @@ DB_PATH = Path(os.getenv("LEADS_DB_PATH", BASE_DIR / "leads.db"))
 LOG_PATH = Path(os.getenv("SCRAPER_LOG_PATH", BASE_DIR / "scraper.log"))
 PROSPECTS_FILE = Path(os.getenv("PROSPECTS_FILE", BASE_DIR / "prospects.json"))
 AUTO_DISCOVER = os.getenv("AUTO_DISCOVER", "1").strip().lower() in {"1", "true", "yes"}
+SKIP_SEARCH_QUERIES = os.getenv("SKIP_SEARCH_QUERIES", "0").strip().lower() in {"1", "true", "yes"}
 VERIFY_DNS = os.getenv("VERIFY_DNS", "1").strip().lower() in {"1", "true", "yes"}
 REQUIRE_VERIFIED_EMAIL = os.getenv("REQUIRE_VERIFIED_EMAIL", "1").strip().lower() in {"1", "true", "yes"}
 MAX_NEW_LEADS = int(os.getenv("MAX_NEW_LEADS", "110"))
 ENRICH_WORKERS = int(os.getenv("ENRICH_WORKERS", "12"))
+TARGET_PROFILE = os.getenv("TARGET_PROFILE", "smb").strip().lower()
 
 DEFAULT_DISCOVERY_KEYWORDS = (
     "denverroofing,denverhvac,denverplumbing,denverelectric,coloradoroofing,coloradohvac,"
@@ -55,13 +57,12 @@ DEFAULT_DISCOVERY_KEYWORDS = (
     "denverchiropractic,coloradoveterinary,denverinsurance,denverrealty,coloradoconstruction"
 )
 
-DISCOVERY_KEYWORDS = [
-    q.strip()
-    for q in os.getenv("DISCOVERY_KEYWORDS", DEFAULT_DISCOVERY_KEYWORDS).split(",")
-    if q.strip()
-]
+AI_SAAS_DISCOVERY_KEYWORDS = (
+    "aiagent,mcpserver,llmops,devtools,aiplatform,saasapi,copilot,vectorsearch,"
+    "workflowai,dataapi,agentic,ragpipeline,modelserving,inference,aigateway,cloudapi"
+)
 
-SEARCH_QUERIES = [
+DEFAULT_SEARCH_QUERIES = [
     '"denver" "roofing" "contact@" OR "info@" OR "office@"',
     '"denver" "hvac" "service@" OR "info@" OR "office@"',
     '"denver" "plumbing" "service@" OR "info@" OR "office@"',
@@ -99,6 +100,41 @@ SEARCH_QUERIES = [
     '"colorado" "custom home builder" OR "architect" "info@" OR "contact@"',
     '"colorado" "flooring" OR "painting contractor" "info@" OR "estimates@"',
 ]
+
+AI_SAAS_SEARCH_QUERIES = [
+    '"model context protocol" OR "mcp server" "contact@" OR "hello@" OR "support@"',
+    '"ai agent" "api" "hello@" OR "contact@" OR "support@"',
+    '"llm" "platform" "openapi" "contact@" OR "hello@"',
+    '"developer tools" "api" "support@" OR "hello@"',
+    '"workflow automation" "ai" "contact@" OR "hello@"',
+    '"vector database" OR "rag" "ai" "contact@" OR "hello@"',
+    '"b2b saas" "api documentation" "hello@" OR "support@"',
+    '"ai copilot" "enterprise" "contact@" OR "hello@"',
+]
+
+
+def _resolve_discovery_keywords() -> list[str]:
+    env_kw = os.getenv("DISCOVERY_KEYWORDS", "").strip()
+    if env_kw:
+        raw = env_kw
+    elif TARGET_PROFILE in {"ai", "mcp", "saas"}:
+        raw = AI_SAAS_DISCOVERY_KEYWORDS
+    else:
+        raw = DEFAULT_DISCOVERY_KEYWORDS
+    return [q.strip() for q in raw.split(",") if q.strip()]
+
+
+def _resolve_search_queries() -> list[str]:
+    env_sq = os.getenv("SEARCH_QUERIES", "").strip()
+    if env_sq:
+        return [q.strip() for q in env_sq.split("|") if q.strip()]
+    if TARGET_PROFILE in {"ai", "mcp", "saas"}:
+        return list(AI_SAAS_SEARCH_QUERIES)
+    return list(DEFAULT_SEARCH_QUERIES)
+
+
+DISCOVERY_KEYWORDS = _resolve_discovery_keywords()
+SEARCH_QUERIES = _resolve_search_queries()
 
 EXCLUDED_DOMAINS = {
     "nomadik.site",
@@ -156,6 +192,12 @@ EXCLUDED_DOMAINS = {
     "wordpress.com",
     "journalstar.com",
     "collegefootballnetwork.com",
+    "github.com",
+    "npmjs.com",
+    "pypi.org",
+    "huggingface.co",
+    "medium.com",
+    "substack.com",
 }
 
 NON_PROD_LABELS = {"staging", "stage", "dev", "test", "qa", "uat", "sandbox"}
@@ -267,17 +309,17 @@ def enrich_domain_metadata(domain: str, timeout: float = 4.5) -> tuple[str, str]
                 candidate_name = html_lib.unescape(og_match.group(1)).strip()
                 if candidate_name.lower() not in GENERIC_TITLES:
                     raw_company_name = candidate_name
-            if not raw_company_name:
-                title_match = re.search(r"<title[^>]*>(.*?)</title>", raw_html, re.I | re.S)
-                if title_match:
-                    raw_title = re.sub(r"\s+", " ", html_lib.unescape(title_match.group(1))).strip()
-                    parts = [p.strip() for p in re.split(r"\s*[|\-–—:]\s*", raw_title) if p.strip()]
-                    for part in parts:
-                        if part.lower() not in GENERIC_TITLES and not part.lower().startswith("welcome to "):
-                            raw_company_name = part
-                            break
-                    if not raw_company_name and parts:
-                        raw_company_name = parts[0]
+        if not raw_company_name:
+            title_match = re.search(r"<title[^>]*>(.*?)</title>", raw_html, re.I | re.S)
+            if title_match:
+                raw_title = re.sub(r"\s+", " ", html_lib.unescape(title_match.group(1))).strip()
+                parts = [p.strip() for p in re.split(r"\s*[|\-–—:]\s*", raw_title) if p.strip()]
+                for part in parts:
+                    if part.lower() not in GENERIC_TITLES and not part.lower().startswith("welcome to "):
+                        raw_company_name = part
+                        break
+                if not raw_company_name and parts:
+                    raw_company_name = parts[0]
 
         for match in email_pattern.findall(raw_html):
             cleaned = match.lower().strip(".")
@@ -322,6 +364,7 @@ def _get_existing_domains(db_path: Path) -> set[str]:
         return {row[0].strip().lower() for row in rows if row and row[0]}
     except Exception:
         return set()
+
 
 def sync_brevo_bounces(db_path: Path) -> int:
     """Pull recent hardBounces from Brevo API and mark matching leads BOUNCED."""
@@ -439,7 +482,7 @@ def record_http_cooldown(url: str, status_code: int, retry_after_header: str | N
 
 
 def _fetch_from_search(query: str, limit: int = 25) -> list[tuple[str, str]]:
-    """Query DuckDuckGo Lite HTML to discover real SMB websites and visible emails."""
+    """Query DuckDuckGo Lite HTML to discover real websites and visible emails."""
     url = "https://lite.duckduckgo.com/lite/"
     if BLOCKLIST.is_blocked(url):
         return []
@@ -457,18 +500,18 @@ def _fetch_from_search(query: str, limit: int = 25) -> list[tuple[str, str]]:
     try:
         with urlopen(req, timeout=12) as resp:
             page = resp.read().decode("utf-8", errors="ignore")
-        for href in re.findall(r'href=["\'](https?://[^"\']+)["\']', page, re.I):
-            dom = normalize_domain(href)
-            if dom and dom not in seen and not BLOCKLIST.is_blocked(dom):
-                seen.add(dom)
-                found.append((dom, ""))
-            if len(found) >= limit:
-                break
-        for em in re.findall(r"[a-zA-Z0-9._%+-]+@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,24})", page):
-            dom = normalize_domain(em)
-            if dom and dom not in seen and not BLOCKLIST.is_blocked(dom):
-                seen.add(dom)
-                found.append((dom, ""))
+            for href in re.findall(r'href=["\'](https?://[^"\']+)["\']', page, re.I):
+                dom = normalize_domain(href)
+                if dom and dom not in seen and not BLOCKLIST.is_blocked(dom):
+                    seen.add(dom)
+                    found.append((dom, ""))
+                    if len(found) >= limit:
+                        break
+            for em in re.findall(r"[a-zA-Z0-9._%+-]+@([a-zA-Z0-9.-]+\.[a-zA-Z]{2,24})", page):
+                dom = normalize_domain(em)
+                if dom and dom not in seen and not BLOCKLIST.is_blocked(dom):
+                    seen.add(dom)
+                    found.append((dom, ""))
     except HTTPError as exc:
         retry_after = exc.headers.get("Retry-After") if exc.headers else None
         record_http_cooldown(url, exc.code, retry_after)
@@ -488,17 +531,17 @@ def _fetch_from_crt_sh(keyword: str, limit: int = 25, tld: str = "com") -> list[
     try:
         with urlopen(req, timeout=15) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        for entry in payload:
-            name_val = str(entry.get("name_value", ""))
-            for candidate in name_val.splitlines():
-                dom = normalize_domain(candidate)
-                if dom and dom not in seen:
-                    seen.add(dom)
-                    if BLOCKLIST.is_blocked(dom):
-                        continue
-                    found.append((dom, ""))
-                    if len(found) >= limit:
-                        return found
+            for entry in payload:
+                name_val = str(entry.get("name_value", ""))
+                for candidate in name_val.splitlines():
+                    dom = normalize_domain(candidate)
+                    if dom and dom not in seen:
+                        seen.add(dom)
+                        if BLOCKLIST.is_blocked(dom):
+                            continue
+                        found.append((dom, ""))
+                        if len(found) >= limit:
+                            return found
     except HTTPError as exc:
         retry_after = exc.headers.get("Retry-After") if exc.headers else None
         record_http_cooldown(url, exc.code, retry_after)
@@ -520,16 +563,16 @@ def _fetch_from_certspotter(keyword: str, limit: int = 25, tld: str = "com") -> 
     try:
         with urlopen(req, timeout=12) as resp:
             payload = json.loads(resp.read().decode("utf-8", errors="ignore"))
-        for entry in payload:
-            for candidate in entry.get("dns_names", []):
-                dom = normalize_domain(candidate)
-                if dom and dom not in seen:
-                    seen.add(dom)
-                    if BLOCKLIST.is_blocked(dom):
-                        continue
-                    found.append((dom, ""))
-                    if len(found) >= limit:
-                        return found
+            for entry in payload:
+                for candidate in entry.get("dns_names", []):
+                    dom = normalize_domain(candidate)
+                    if dom and dom not in seen:
+                        seen.add(dom)
+                        if BLOCKLIST.is_blocked(dom):
+                            continue
+                        found.append((dom, ""))
+                        if len(found) >= limit:
+                            return found
     except HTTPError as exc:
         retry_after = exc.headers.get("Retry-After") if exc.headers else None
         record_http_cooldown(url, exc.code, retry_after)
@@ -558,28 +601,31 @@ def fetch_candidate_domains() -> list[tuple[str, str]]:
 
     if AUTO_DISCOVER:
         target_pool = MAX_NEW_LEADS * 4
-        shuffled_queries = list(SEARCH_QUERIES)
-        random.shuffle(shuffled_queries)
-
-        for q in shuffled_queries[:14]:
-            if len(candidates) >= target_pool:
-                break
-            for dom, email in _fetch_from_search(q, limit=25):
-                add_pair(dom, email)
-            time.sleep(0.4)
+        if not SKIP_SEARCH_QUERIES and SEARCH_QUERIES:
+            shuffled_queries = list(SEARCH_QUERIES)
+            random.shuffle(shuffled_queries)
+            for q in shuffled_queries[:14]:
+                if len(candidates) >= target_pool:
+                    break
+                for dom, email in _fetch_from_search(q, limit=25):
+                    add_pair(dom, email)
+                time.sleep(0.4)
 
         shuffled_keywords = list(DISCOVERY_KEYWORDS)
         random.shuffle(shuffled_keywords)
-
+        tlds = ("ai", "io", "com") if TARGET_PROFILE in {"ai", "mcp", "saas"} else ("com",)
         for kw in shuffled_keywords[:16]:
             if len(candidates) >= target_pool:
                 break
-            batch = _fetch_from_crt_sh(kw, limit=25, tld="com")
-            if not batch:
-                batch = _fetch_from_certspotter(kw, limit=25, tld="com")
-            for dom, email in batch:
-                add_pair(dom, email)
-            time.sleep(0.4)
+            for tld in tlds:
+                if len(candidates) >= target_pool:
+                    break
+                batch = _fetch_from_crt_sh(kw, limit=25, tld=tld)
+                if not batch:
+                    batch = _fetch_from_certspotter(kw, limit=25, tld=tld)
+                for dom, email in batch:
+                    add_pair(dom, email)
+                time.sleep(0.4)
 
     file_records = _load_from_file(PROSPECTS_FILE)
     if file_records:
@@ -639,33 +685,33 @@ def ingest_domains(db_path: Path, candidates: list[tuple[str, str]]) -> int:
             lead_id = f"lead_{uuid.uuid4().hex[:8]}"
             if "company_name" in cols:
                 query = """
-                    INSERT INTO leads (
-                        id,
-                        domain,
-                        company_name,
-                        email,
-                        contact_email,
-                        recipient_email,
-                        status,
-                        sequence_step,
-                        created_at,
-                        updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?)
+                INSERT INTO leads (
+                    id,
+                    domain,
+                    company_name,
+                    email,
+                    contact_email,
+                    recipient_email,
+                    status,
+                    sequence_step,
+                    created_at,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?)
                 """
                 params = (lead_id, clean_domain, company_name, contact, contact, contact, now, now)
             else:
                 query = """
-                    INSERT INTO leads (
-                        id,
-                        domain,
-                        email,
-                        contact_email,
-                        recipient_email,
-                        status,
-                        sequence_step,
-                        created_at,
-                        updated_at
-                    ) VALUES (?, ?, ?, ?, ?, 'PENDING', 0, ?, ?)
+                INSERT INTO leads (
+                    id,
+                    domain,
+                    email,
+                    contact_email,
+                    recipient_email,
+                    status,
+                    sequence_step,
+                    created_at,
+                    updated_at
+                ) VALUES (?, ?, ?, ?, ?, 'PENDING', 0, ?, ?)
                 """
                 params = (lead_id, clean_domain, contact, contact, contact, now, now)
 
@@ -687,7 +733,7 @@ def ingest_domains(db_path: Path, candidates: list[tuple[str, str]]) -> int:
 
 
 def main() -> None:
-    logging.info("--- Starting auto_scraper pipeline run ---")
+    logging.info(f"--- Starting auto_scraper pipeline run (profile={TARGET_PROFILE}) ---")
     if not DB_PATH.exists():
         logging.error(f"Database {DB_PATH} not found!")
         sys.exit(1)
