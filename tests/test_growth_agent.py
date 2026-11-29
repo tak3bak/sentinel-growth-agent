@@ -116,7 +116,7 @@ def test_create_checkout_session(mock_stripe_create):
     payload = {
         "email": "buyer@testcorp.com",
         "tier": "pro",
-        "success_url": "https://nomadik.site/success",
+        "success_url": "https://nomadik.site/thanks",
         "cancel_url": "https://nomadik.site/cancel"
     }
     response = client.post("/api/v1/create-checkout-session", json=payload)
@@ -131,7 +131,7 @@ def test_create_checkout_session_failure(mock_stripe_create):
     payload = {
         "email": "buyer@testcorp.com",
         "tier": "pro",
-        "success_url": "https://nomadik.site/success",
+        "success_url": "https://nomadik.site/thanks",
         "cancel_url": "https://nomadik.site/cancel"
     }
     response = client.post("/api/v1/create-checkout-session", json=payload)

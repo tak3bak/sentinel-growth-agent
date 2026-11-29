@@ -287,7 +287,7 @@ def run_revenue_campaign():
                     "quantity": 1,
                 }],
                 mode="payment",
-                success_url="https://nomadik.site/success",
+                success_url="https://nomadik.site/thanks",
                 cancel_url="https://nomadik.site/cancel",
             )
             checkout_url = session.url

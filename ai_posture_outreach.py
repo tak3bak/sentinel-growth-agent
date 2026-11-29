@@ -20,6 +20,7 @@ BLOCKLIST = DomainBlocklist.from_json_file(
 
 NOMADIK_SITE_URL = "https://nomadik.site"
 BRIEFING_URL = "https://nomadik.site/blog/governed-ai-mcp-security-boundaries"
+DNS_BRIEFING_URL = "https://nomadik.site/blog/api-dns-drift-exposure-monitoring"
 SENDER_EMAIL = "outreach@nomadik.site"
 
 EXCLUDED_DOMAINS: set[str] = {"nomadik.site"}

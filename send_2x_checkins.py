@@ -19,7 +19,7 @@ cur = conn.cursor()
 now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 for domain, email, subj_co, greet, benefit in LEADS:
     subj = f"Re: Security Notice: Perimeter Exposure Report for {subj_co}"
-    body = f"Hi {greet},\n\nQuick follow-up on the perimeter report I sent over for {domain}\u2014wanted to make sure the DMARC/SPF alignment and exposed web-header notes made sense on your end.\n\nHardening those records {benefit}. We can deploy the full fix this week with zero downtime: https://nomadik.site/#pricing\n\nReply here if you'd like me to walk through the specific DNS records first.\n\nBest regards,\nKalen Vandenbos\nNomadik Security Operations\noutreach@nomadik.site"
+    body = f"Hi {greet},\n\nQuick follow-up on the perimeter report I sent over for {domain}\u2014wanted to make sure the DMARC/SPF alignment and exposed web-header notes made sense on your end.\n\nHardening those records {benefit}. We can deploy the full fix this week with zero downtime: https://nomadik.site/#tiers\n\nReply here if you'd like me to walk through the specific DNS records first.\n\nBest regards,\nKalen Vandenbos\nNomadik Security Operations\noutreach@nomadik.site"
     if send_brevo_email(email, subj, body):
         cur.execute("UPDATE leads SET sequence_step=1, status='FOLLOWUP_SENT', last_contacted_at=?, updated_at=? WHERE LOWER(domain)=? OR LOWER(COALESCE(contact_email,email))=?", (now_str, now_str, domain, email))
         conn.commit()

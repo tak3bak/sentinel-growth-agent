@@ -151,7 +151,7 @@ def stage_recon(conn):
 
 
 def resolve_checkout_link(customer_email):
-    default_link = "https://nomadik.site/#pricing"
+    default_link = "https://nomadik.site/#tiers"
     try:
         req = urllib.request.Request(
             "http://127.0.0.1:8001/api/v1/billing/checkout-session",

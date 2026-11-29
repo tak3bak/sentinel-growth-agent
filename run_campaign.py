@@ -12,7 +12,7 @@ if not BREVO_API_KEY:
 
 DB_PATH = "leads.db"
 GATEWAY_URL = "http://127.0.0.1:8000/api/v1/billing/checkout-session"
-DEFAULT_CHECKOUT_URL = "https://nomadik.site/#pricing"
+DEFAULT_CHECKOUT_URL = "https://nomadik.site/#tiers"
 BREVO_ENDPOINT = "https://api.brevo.com/v3/smtp/email"
 
 headers = {

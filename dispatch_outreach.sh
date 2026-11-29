@@ -43,7 +43,7 @@ api_key = os.getenv('BREVO_API_KEY')
 test_recipient = 'kalen.vandenbos@gmail.com'
 
 # Generate real checkout link from local gateway
-checkout_url = 'https://nomadik.site/#pricing'
+checkout_url = 'https://nomadik.site/#tiers'
 try:
     res = requests.post(
         'http://127.0.0.1:8000/api/v1/billing/checkout-session',
