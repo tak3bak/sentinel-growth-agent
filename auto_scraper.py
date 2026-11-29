@@ -27,7 +27,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote_plus
 from urllib.request import Request, urlopen
 
-from dotenv import dotenv_values
+from dotenv import dotenv_values, load_dotenv
 from domain_blocklist import DomainBlocklist
 
 BLOCKLIST = DomainBlocklist.from_json_file(
@@ -35,6 +35,7 @@ BLOCKLIST = DomainBlocklist.from_json_file(
 )
 
 BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
 DB_PATH = Path(os.getenv("LEADS_DB_PATH", BASE_DIR / "leads.db"))
 LOG_PATH = Path(os.getenv("SCRAPER_LOG_PATH", BASE_DIR / "scraper.log"))
 PROSPECTS_FILE = Path(os.getenv("PROSPECTS_FILE", BASE_DIR / "prospects.json"))
