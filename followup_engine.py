@@ -76,6 +76,7 @@ def send_brevo_email(to_email: str, subject: str, text_body: str) -> bool:
         "subject": subject,
         "textContent": text_body,
         "htmlContent": render_clean_html(text_body),
+        "tags": ["sentinel-perimeter"],
     }
     req = urllib.request.Request(
         "https://api.brevo.com/v3/smtp/email",

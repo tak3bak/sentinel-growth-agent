@@ -260,6 +260,7 @@ def stage_dispatch(conn, api_key, live_send=False):
                 "subject": subject_line,
                 "textContent": body,
                 "htmlContent": render_clean_html(body),
+                "tags": ["sentinel-perimeter", f"target:{domain}"],
             }
             req = urllib.request.Request(
                 "https://api.brevo.com/v3/smtp/email",

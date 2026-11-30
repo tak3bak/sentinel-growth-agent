@@ -231,7 +231,8 @@ def dispatch_outreach_email(
             }
         ],
         "subject": f"Security perimeter audit for {company}",
-        "textContent": pitch_body
+        "textContent": pitch_body,
+        "tags": ["sentinel-perimeter"]
     }
 
     try:
