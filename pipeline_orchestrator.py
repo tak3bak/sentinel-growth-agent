@@ -195,7 +195,10 @@ def stage_dispatch(conn, api_key, live_send=False):
     c = conn.cursor()
     cols = _lead_cols(conn)
     tier_expr = "COALESCE(NULLIF(TRIM(recommended_tier), ''), 'CORE')" if "recommended_tier" in cols else "'CORE'"
-    order_clause = "ORDER BY COALESCE(lead_score, 0) DESC" if "lead_score" in cols else ""
+    order_clause = (
+        f"ORDER BY CASE WHEN UPPER({tier_expr}) = 'EMERGENCY_1499' THEN 0 ELSE 1 END, COALESCE(lead_score, 0) DESC"
+        if "lead_score" in cols else ""
+    )
     leads = c.execute(
         f"SELECT domain, company_name, contact_name, COALESCE(NULLIF(TRIM(contact_email), ''), NULLIF(TRIM(email), '')), recon_summary, {tier_expr} FROM leads WHERE status = 'MONETIZED_OUTREACH' {order_clause};"
     ).fetchall()

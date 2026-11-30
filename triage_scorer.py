@@ -2,7 +2,7 @@
 """
 Deterministic SMB Lead Scoring Gate for Nomadik Security Operations (leads.db).
 Filters non-production subdomains, generic role inboxes, non-commercial TLDs,
-and calibrates CORE vs. EMERGENCY_1499 routing.
+and calibrates CORE vs. EMERGENCY_1499 routing with priority queuing.
 """
 
 import os
@@ -15,7 +15,8 @@ GENERIC_PREFIXES = (
     "info@", "support@", "hello@", "sales@", "contact@",
     "help@", "billing@", "noreply@", "no-reply@", "webmaster@",
     "service@", "customerservice@", "hi@", "office@", "team@",
-    "frontdesk@", "reception@", "mail@", "enquiries@", "inquiries@", "you@", "patient@", "patientcare@", "appointments@", "scheduling@"
+    "frontdesk@", "reception@", "mail@", "enquiries@", "inquiries@",
+    "you@", "patient@", "patientcare@", "appointments@", "scheduling@"
 )
 EXECUTIVE_PREFIXES = (
     "ceo@", "founder@", "cto@", "ciso@", "it@", "ops@",
@@ -35,7 +36,9 @@ DISQUALIFY_MARKERS = (
     "powered by shopify", "myshopify.com", "account suspended",
     "aspendental.com", "cloudflare.com", "github.com", "gitlab.com",
     "stripe.com", "fastly.com", "google.com", "microsoft.com",
-    "amazon.com", "apple.com", "meta.com", "shopify.com"
+    "amazon.com", "apple.com", "meta.com", "shopify.com",
+    "sentinel-node-", "edge-gateway-", "vault-mesh-",
+    "cloudflaressl.com", "denver.com", "colorado.com"
 )
 
 
@@ -59,7 +62,6 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
     domain = (row.get("domain") or "").strip().lower()
     email = best_email(row)
     title = (row.get("prospect_title") or "").strip().lower()
-    prospect = (row.get("prospect_name") or row.get("contact_name") or "").strip()
     recon = (row.get("recon_summary") or "").lower()
     findings = f"{row.get('findings') or ''} {row.get('findings_json') or ''}".lower()
     spf = (row.get("spf_record") or "").strip().lower()
@@ -87,7 +89,10 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
     elif spf:
         score += 10
 
-    commercial_signals = ("/login", "/portal", "/app", "stripe", "hubspot", "intercom", "saas", "api", "platform")
+    commercial_signals = (
+        "/login", "/portal", "/app", "stripe", "hubspot",
+        "intercom", "saas", "api", "platform"
+    )
     if any(sig in recon for sig in commercial_signals):
         score += 15
     elif recon.strip():
@@ -95,11 +100,17 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
 
     # 3. Severity & Monetization Routing (Max 40 pts)
     combined_issues = f"{findings} {ai_bullets}"
-    true_emergency = ("exposed_env", "exposed_git", "open_admin", "debug_enabled", "exposed_api")
+    true_emergency = (
+        "exposed_env", "exposed_git", "open_admin", "debug_enabled",
+        "exposed_api", "subdomain_takeover", "dangling_cname",
+        "exposed_s3", "open_bucket", "exposed_backup", "sql_dump",
+        "unauthenticated_webhook", "secret_key", "api_key_exposed",
+        "spf_permerror", "spoofable_domain", "rce", "critical"
+    )
     dmarc_gap = (not dmarc) or ("p=none" in dmarc) or ("missing_dmarc" in combined_issues)
     med_sev = ("cors", "spf", "csp", "hsts", "header", "mcp", "ssl", "tls")
 
-    if ai_sev == "critical" or any(s in combined_issues for s in true_emergency):
+    if ai_sev in ("critical", "high") or any(s in combined_issues for s in true_emergency):
         score += 40
         tier = "EMERGENCY_1499"
     elif dmarc_gap or any(s in combined_issues for s in med_sev):
@@ -117,6 +128,10 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
     else:
         score += 20  # Role alias (admin@, it@, etc.)
 
+    # Guarantee EMERGENCY_1499 leads always pass the QUEUED threshold (>= 60)
+    if tier == "EMERGENCY_1499":
+        score = max(score, 85)
+
     status = "QUEUED" if score >= 60 else "LOW_PRIORITY"
     return score, status, tier, None
 
@@ -131,7 +146,10 @@ def run_backfill_and_triage() -> None:
 
     now_iso = datetime.now(timezone.utc).isoformat()
     counts = {"QUEUED": 0, "LOW_PRIORITY": 0, "DISQUALIFIED": 0, "SKIPPED_ACTIVE": 0}
-    skip_statuses = {"MONETIZED_OUTREACH", "CONTACTED", "DISPATCHED", "DISPATCHED_ACTIVE", "SENT", "REPLIED", "CONVERTED"}
+    skip_statuses = {
+        "MONETIZED_OUTREACH", "CONTACTED", "DISPATCHED",
+        "DISPATCHED_ACTIVE", "SENT", "REPLIED", "CONVERTED"
+    }
 
     for r in rows:
         row_dict = dict(r)
