@@ -100,11 +100,17 @@ def _run_ai_posture_batch(domains):
         print(f"  [!] AI/MCP posture batch skipped: {exc}")
 
 
+
+def _lead_cols(conn):
+    return {r[1] for r in conn.execute("PRAGMA table_info(leads);").fetchall()}
+
 def stage_recon(conn):
     print("\n[Stage 2/4] [Recon Engine] Executing passive perimeter triage...")
     c = conn.cursor()
+    cols = _lead_cols(conn)
+    order_clause = "ORDER BY COALESCE(lead_score, 0) DESC LIMIT 15" if "lead_score" in cols else ""
     leads = c.execute(
-        "SELECT domain, company_name FROM leads WHERE status IN ('QUEUED', 'PENDING');"
+        f"SELECT domain, company_name FROM leads WHERE status IN ('QUEUED', 'PENDING') {order_clause};"
     ).fetchall()
 
     if not leads:
@@ -150,12 +156,14 @@ def stage_recon(conn):
     return ready
 
 
-def resolve_checkout_link(customer_email):
-    default_link = "https://nomadik.site/teardown"
+def resolve_checkout_link(customer_email, domain="", tier="CORE"):
+    tier_norm = (tier or "CORE").strip().upper()
+    plan_slug = "emergency_dispatch" if tier_norm == "EMERGENCY_1499" else "sentinel_core"
+    default_link = f"https://nomadik.site/audit?domain={domain}&tier={tier_norm.lower()}" if domain else "https://nomadik.site/teardown"
     try:
         req = urllib.request.Request(
             "http://127.0.0.1:8001/api/v1/billing/checkout-session",
-            data=json.dumps({"plan": "sentinel_pro", "customer_email": customer_email}).encode(),
+            data=json.dumps({"plan": plan_slug, "customer_email": customer_email, "domain": domain}).encode(),
             headers={"Content-Type": "application/json"},
         )
         with urllib.request.urlopen(req, timeout=2) as resp:
@@ -176,15 +184,20 @@ def check_daily_quota(db_path="leads.db", daily_cap=280):
 
 
 def stage_dispatch(conn, api_key, live_send=False):
+    daily_cap = int(os.getenv('COLD_DAILY_CAP', '5'))
+    used = 0
     if live_send:
-        used, allowed = check_daily_quota('leads.db', int(os.getenv('COLD_DAILY_CAP', '200')))
+        used, allowed = check_daily_quota('leads.db', daily_cap)
         if not allowed:
-            print(f'[Stage 4/4] [!] Cold outreach cap reached ({used}/200 in 24h); reserving remaining Brevo quota for follow-ups & replies.')
+            print(f'[Stage 4/4] [!] Cold outreach cap reached ({used}/{daily_cap} in 24h); reserving remaining Brevo quota for follow-ups & replies.')
             return 0
     print("\n[Stage 3/4] [Outreach Dispatch] Executing email dispatch pipeline...")
     c = conn.cursor()
+    cols = _lead_cols(conn)
+    tier_expr = "COALESCE(NULLIF(TRIM(recommended_tier), ''), 'CORE')" if "recommended_tier" in cols else "'CORE'"
+    order_clause = "ORDER BY COALESCE(lead_score, 0) DESC" if "lead_score" in cols else ""
     leads = c.execute(
-        "SELECT domain, company_name, contact_name, COALESCE(NULLIF(TRIM(contact_email), ''), NULLIF(TRIM(email), '')), recon_summary FROM leads WHERE status = 'MONETIZED_OUTREACH';"
+        f"SELECT domain, company_name, contact_name, COALESCE(NULLIF(TRIM(contact_email), ''), NULLIF(TRIM(email), '')), recon_summary, {tier_expr} FROM leads WHERE status = 'MONETIZED_OUTREACH' {order_clause};"
     ).fetchall()
 
     if not leads:
@@ -195,7 +208,10 @@ def stage_dispatch(conn, api_key, live_send=False):
     print(f"  [*] Egress Mode: {'LIVE' if can_send else 'DRY-RUN'}")
 
     count = 0
-    for domain, company, contact, email, recon in leads:
+    for domain, company, contact, email, recon, rec_tier in leads:
+        if live_send and (used + count) >= daily_cap:
+            print(f"  [*] Reached COLD_DAILY_CAP ({daily_cap}/24h) mid-batch; halting cold dispatch.")
+            break
         if not email or "@" not in email or "." not in email.split("@", 1)[-1]:
             c.execute("UPDATE leads SET status = 'SKIPPED_INVALID_EMAIL', updated_at = datetime('now') WHERE domain = ?;", (domain,))
             conn.commit()
@@ -204,22 +220,41 @@ def stage_dispatch(conn, api_key, live_send=False):
         if BLOCKLIST.is_blocked(domain) or (email and BLOCKLIST.is_blocked(email)):
             print(f"  [!] Dispatch skipped for blocklisted domain: {domain}")
             continue
-        checkout_url = resolve_checkout_link(email)
+        checkout_url = resolve_checkout_link(email, domain=domain, tier=rec_tier)
+        salutation = f"Hi {contact.split()[0]}," if contact and contact.strip() else "Hello,"
+        if (rec_tier or "").upper() == "EMERGENCY_1499":
+            subject_line = f"Urgent: Public perimeter exposure detected on {domain}"
+            hook_line = (
+                f"During a passive external posture check of {domain}, our automated sensors flagged "
+                f"an active perimeter exposure that leaves internal endpoints or credentials reachable."
+            )
+            cta_label = "4-Hour Rapid Remediation & Containment"
+        else:
+            subject_line = f"{domain}: Domain email spoofing & perimeter gap detected"
+            hook_line = (
+                f"During a passive DNS and perimeter check of {domain}, we detected missing email/domain "
+                f"authentication controls (DMARC/SPF/headers) that allow attackers to spoof {domain} and "
+                f"push legitimate client invoices or quotes into spam folders."
+            )
+            cta_label = "Automated Perimeter Monitoring & Fix Guide"
+
         body = (
-            f"Hello {contact or 'Security Team'},\n\n"
-            f"Perimeter findings for {domain}:\n{recon}\n\n"
-            f"Plans: {checkout_url}\n\n"
+            f"{salutation}\n\n"
+            f"{hook_line}\n\n"
+            f"Passive scan summary for {domain}:\n{recon}\n\n"
+            f"{cta_label}: {checkout_url}\n\n"
+            f"If you would prefer not to receive security posture notices for {domain}, reply 'opt out' and we will remove your domain immediately.\n\n"
             f"— Kalen Vandenbos\n"
-            f"Nomadik Security Operations"
+            f"Principal Security Architect | Nomadik Security Operations (nomadik.site)"
         )
         if not can_send:
-            print(f"  [DRY-RUN] {email} -> {domain} ({checkout_url})")
+            print(f"  [DRY-RUN] [{rec_tier}] {email} -> {domain} ({checkout_url})")
             count += 1
         else:
             payload = {
                 "sender": {"name": "Kalen Vandenbos", "email": "outreach@nomadik.site"},
                 "to": [{"email": email, "name": contact or company}],
-                "subject": f"Security Notice: Perimeter Exposure Report for {company}",
+                "subject": subject_line,
                 "textContent": body,
                 "htmlContent": render_clean_html(body),
             }
