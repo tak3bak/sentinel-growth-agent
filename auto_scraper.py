@@ -355,7 +355,7 @@ def enrich_domain_metadata(domain: str, timeout: float = 4.5) -> tuple[str, str]
     raw_company_name = ""
     email_pattern = re.compile(r"[a-zA-Z0-9._%+-]+@" + re.escape(domain), re.I)
 
-    probe_paths = ("", "/contact", "/contact-us", "/about", "/privacy", "/terms")
+    probe_paths = ("", "/contact", "/contact-us", "/about", "/team", "/our-team", "/leadership", "/privacy")
     for path in probe_paths:
         url = f"https://{domain}{path}"
         try:
@@ -587,6 +587,27 @@ def _fetch_from_search(query: str, limit: int = 25) -> list[tuple[str, str]]:
         record_http_cooldown(url, exc.code, retry_after)
     except Exception:
         pass
+    if not found:
+        bing_url = f"https://www.bing.com/search?q={quote_plus(query)}&count=25"
+        if not BLOCKLIST.is_blocked(bing_url):
+            try:
+                breq = Request(
+                    bing_url,
+                    headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"},
+                )
+                with urlopen(breq, timeout=12) as bresp:
+                    bpage = bresp.read().decode("utf-8", errors="ignore")
+                    for href in re.findall(r'href=["\'](https?://[^"\']+)["\']', bpage, re.I):
+                        dom = normalize_domain(href)
+                        if dom and dom not in seen and not BLOCKLIST.is_blocked(dom):
+                            seen.add(dom)
+                            found.append((dom, ""))
+                            if len(found) >= limit:
+                                break
+            except HTTPError as exc:
+                record_http_cooldown(bing_url, exc.code, exc.headers.get("Retry-After") if exc.headers else None)
+            except Exception:
+                pass
     return found
 
 
@@ -700,7 +721,7 @@ def fetch_candidate_domains() -> list[tuple[str, str]]:
     file_records = _load_from_file(PROSPECTS_FILE)
     if file_records:
         random.shuffle(file_records)
-        for dom, email in file_records:
+        for dom, email in file_records[:60]:
             add_pair(dom, email)
 
     return candidates
