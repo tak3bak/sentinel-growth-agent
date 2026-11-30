@@ -115,15 +115,76 @@ AI_SAAS_SEARCH_QUERIES = [
 ]
 
 
+AUTO_SEED_METROS = (
+    "denver", "aurora", "lakewood", "littleton", "arvada", "boulder", "coloradosprings", "fortcollins",
+    "austin", "dallas", "houston", "sanantonio", "phoenix", "scottsdale", "tucson", "saltlakecity",
+    "seattle", "bellevue", "portland", "sandiego", "irvine", "losangeles", "sanjose", "sacramento",
+    "lasvegas", "albuquerque", "kansascity", "omaha", "minneapolis", "chicago", "indianapolis",
+    "columbus", "nashville", "charlotte", "raleigh", "atlanta", "tampa", "orlando", "miami",
+    "jacksonville", "boston", "philadelphia", "pittsburgh", "richmond", "baltimore", "oklahomacity",
+    "tulsa", "boise", "spokane", "reno", "henderson", "plano", "frisco", "chandler", "gilbert"
+)
+AUTO_SEED_VERTICALS = (
+    ("roofing", "roofing"), ("hvac", "hvac"), ("plumbing", "plumbing"), ("electric", "electrical contractor"),
+    ("dental", "dental clinic"), ("law", "law firm"), ("cpa", "cpa firm"), ("accounting", "accounting firm"),
+    ("solar", "solar installer"), ("medspa", "med spa"), ("chiropractic", "chiropractic"),
+    ("veterinary", "veterinary hospital"), ("insurance", "insurance agency"), ("realty", "commercial real estate"),
+    ("mortgage", "mortgage lender"), ("title", "title company"), ("logistics", "freight logistics"),
+    ("manufacturing", "precision manufacturing"), ("construction", "commercial construction"),
+    ("propertymanagement", "property management"), ("managedit", "managed it services"),
+    ("orthodontics", "orthodontics"), ("optometry", "optometry"), ("auto", "auto repair")
+)
+
+
+def _next_seed_offset(namespace: str, total: int, step: int) -> int:
+    if total <= step:
+        return 0
+    try:
+        state_db = BASE_DIR / "data" / "scraper_cooldowns.sqlite"
+        state_db.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(state_db, timeout=5.0)
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS auto_seeder_state (ns TEXT PRIMARY KEY, offset INTEGER NOT NULL);"
+        )
+        row = conn.execute("SELECT offset FROM auto_seeder_state WHERE ns = ?;", (namespace,)).fetchone()
+        cur = int(row[0]) if row else 0
+        nxt = (cur + step) % total
+        conn.execute(
+            "INSERT INTO auto_seeder_state (ns, offset) VALUES (?, ?) "
+            "ON CONFLICT(ns) DO UPDATE SET offset = excluded.offset;",
+            (namespace, nxt),
+        )
+        conn.commit()
+        conn.close()
+        return cur
+    except Exception:
+        return int(time.time() // 1800) % total
+
+
+def _generate_dynamic_smb_seeds() -> tuple[list[str], list[str]]:
+    kw_pool: list[str] = []
+    sq_pool: list[str] = []
+    for metro in AUTO_SEED_METROS:
+        for slug, label in AUTO_SEED_VERTICALS:
+            kw_pool.append(f"{metro}{slug}")
+            sq_pool.append(f'"{metro}" "{label}" "founder@" OR "ceo@" OR "owner@" OR "president@"')
+    kw_batch = int(os.getenv("AUTO_SEED_KW_BATCH", "28"))
+    sq_batch = int(os.getenv("AUTO_SEED_SQ_BATCH", "24"))
+    kw_off = _next_seed_offset("smb_kw", len(kw_pool), kw_batch)
+    sq_off = _next_seed_offset("smb_sq", len(sq_pool), sq_batch)
+    kws = [kw_pool[(kw_off + i) % len(kw_pool)] for i in range(min(kw_batch, len(kw_pool)))]
+    sqs = [sq_pool[(sq_off + i) % len(sq_pool)] for i in range(min(sq_batch, len(sq_pool)))]
+    return kws, sqs
+
+
 def _resolve_discovery_keywords() -> list[str]:
     env_kw = os.getenv("DISCOVERY_KEYWORDS", "").strip()
     if env_kw:
-        raw = env_kw
-    elif TARGET_PROFILE in {"ai", "mcp", "saas"}:
-        raw = AI_SAAS_DISCOVERY_KEYWORDS
-    else:
-        raw = DEFAULT_DISCOVERY_KEYWORDS
-    return [q.strip() for q in raw.split(",") if q.strip()]
+        return [q.strip() for q in env_kw.split(",") if q.strip()]
+    if TARGET_PROFILE in {"ai", "mcp", "saas"}:
+        return [q.strip() for q in AI_SAAS_DISCOVERY_KEYWORDS.split(",") if q.strip()]
+    kws, _ = _generate_dynamic_smb_seeds()
+    return kws
 
 
 def _resolve_search_queries() -> list[str]:
@@ -132,7 +193,8 @@ def _resolve_search_queries() -> list[str]:
         return [q.strip() for q in env_sq.split("|") if q.strip()]
     if TARGET_PROFILE in {"ai", "mcp", "saas"}:
         return list(AI_SAAS_SEARCH_QUERIES)
-    return list(DEFAULT_SEARCH_QUERIES)
+    _, sqs = _generate_dynamic_smb_seeds()
+    return sqs
 
 
 DISCOVERY_KEYWORDS = _resolve_discovery_keywords()
@@ -203,7 +265,7 @@ EXCLUDED_DOMAINS = {
 }
 
 NON_PROD_LABELS = {"staging", "stage", "dev", "test", "qa", "uat", "sandbox"}
-PREFERRED_PREFIXES = ("contact@", "office@", "service@", "support@", "admin@", "hello@", "info@")
+PREFERRED_PREFIXES = ("founder@", "ceo@", "owner@", "president@", "cto@", "ciso@", "ops@", "it@", "admin@")
 EXCLUDED_EMAIL_PREFIXES = ("security@", "abuse@", "postmaster@", "hostmaster@", "noc@", "noreply@", "no-reply@")
 GENERIC_TITLES = {
     "welcome",
