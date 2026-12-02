@@ -580,6 +580,11 @@ def _fetch_from_search(query: str, limit: int = 25) -> list[tuple[str, str]]:
     try:
         with urlopen(req, timeout=12) as resp:
             page = resp.read().decode("utf-8", errors="ignore")
+            for uddg in re.findall(r'uddg=([^&"\']+)', page, re.I):
+                dom = normalize_domain(urllib.parse.unquote(uddg))
+                if dom and dom not in seen and not BLOCKLIST.is_blocked(dom):
+                    seen.add(dom)
+                    found.append((dom, ""))
             for href in re.findall(r'href=["\'](https?://[^"\']+)["\']', page, re.I):
                 dom = normalize_domain(href)
                 if dom and dom not in seen and not BLOCKLIST.is_blocked(dom):
@@ -682,6 +687,48 @@ def _fetch_from_certspotter(keyword: str, limit: int = 25, tld: str = "com") -> 
     return found
 
 
+def _fetch_from_mcp_registries(limit: int = 80) -> list[tuple[str, str]]:
+    """Discover real B2B AI/SaaS domains hosting MCP servers via npm registry JSON & GitHub MCP lists."""
+    found: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    sources = [
+        "https://registry.npmjs.org/-/v1/search?text=mcp-server&size=100",
+        "https://registry.npmjs.org/-/v1/search?text=modelcontextprotocol&size=100",
+        "https://raw.githubusercontent.com/punkpeye/awesome-mcp-servers/main/README.md",
+    ]
+    for src_url in sources:
+        if BLOCKLIST.is_blocked(src_url) or len(found) >= limit:
+            continue
+        req = Request(src_url, headers={"User-Agent": "NomadikSentinelScraper/1.0 (+https://nomadik.site)"})
+        try:
+            with urlopen(req, timeout=12) as resp:
+                raw = resp.read(600_000).decode("utf-8", errors="ignore")
+            if "registry.npmjs.org" in src_url:
+                data = json.loads(raw)
+                for obj in data.get("objects", []):
+                    links = (obj.get("package") or {}).get("links") or {}
+                    hp = str(links.get("homepage") or "")
+                    dom = normalize_domain(hp)
+                    if dom and dom not in seen and not BLOCKLIST.is_blocked(dom):
+                        seen.add(dom)
+                        found.append((dom, ""))
+                        if len(found) >= limit:
+                            break
+            else:
+                for link in re.findall(r"https?://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,24}(?:/[^\s)\]>\"'`]*)?", raw):
+                    dom = normalize_domain(link)
+                    if dom and dom not in seen and not BLOCKLIST.is_blocked(dom):
+                        seen.add(dom)
+                        found.append((dom, ""))
+                        if len(found) >= limit:
+                            break
+        except HTTPError as exc:
+            record_http_cooldown(src_url, exc.code, exc.headers.get("Retry-After") if exc.headers else None)
+        except Exception:
+            continue
+    return found
+
+
 def fetch_candidate_domains() -> list[tuple[str, str]]:
     existing = _get_existing_domains(DB_PATH)
     candidates: list[tuple[str, str]] = []
@@ -714,7 +761,12 @@ def fetch_candidate_domains() -> list[tuple[str, str]]:
 
         shuffled_keywords = list(DISCOVERY_KEYWORDS)
         random.shuffle(shuffled_keywords)
-        tlds = ("ai", "io", "com") if TARGET_PROFILE in {"ai", "mcp", "saas"} else ("com",)
+        if TARGET_PROFILE in {"ai", "ai_saas", "mcp", "saas"}:
+            for dom, email in _fetch_from_mcp_registries(limit=120):
+                if len(candidates) >= target_pool:
+                    break
+                add_pair(dom, email)
+        tlds = ("ai", "io", "com", "dev", "app") if TARGET_PROFILE in {"ai", "ai_saas", "mcp", "saas"} else ("com",)
         for kw in shuffled_keywords[:16]:
             if len(candidates) >= target_pool:
                 break
@@ -728,7 +780,7 @@ def fetch_candidate_domains() -> list[tuple[str, str]]:
                     add_pair(dom, email)
                 time.sleep(0.4)
 
-    file_records = _load_from_file(PROSPECTS_FILE)
+    file_records = [] if TARGET_PROFILE in {"ai", "ai_saas", "mcp", "saas"} else _load_from_file(PROSPECTS_FILE)
     if file_records:
         random.shuffle(file_records)
         for dom, email in file_records[:60]:
