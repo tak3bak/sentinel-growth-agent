@@ -254,7 +254,7 @@ def check_daily_quota(db_path=DB_PATH, daily_cap=280):
     c = sqlite3.connect(db_path, timeout=30.0)
     c.execute("PRAGMA busy_timeout=30000;")
     used = c.execute(
-        "SELECT COUNT(*) FROM leads WHERE COALESCE(last_contacted_at, dispatched_at) >= datetime('now', '-24 hours') AND status IN ('DISPATCHED', 'DISPATCHED_ACTIVE', 'FOLLOWUP_SENT', 'COMPLETED');"
+        "SELECT COUNT(*) FROM leads WHERE dispatched_at >= datetime('now', '-24 hours') AND status IN ('DISPATCHED', 'DISPATCHED_ACTIVE', 'FOLLOWUP_SENT', 'COMPLETED', 'REPLIED');"
     ).fetchone()[0]
     c.close()
     return used, used < daily_cap
