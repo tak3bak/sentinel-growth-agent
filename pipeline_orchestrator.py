@@ -166,7 +166,18 @@ def stage_recon(conn, db_path=DB_PATH):
     print("\n[Stage 2/4] [Recon Engine] Executing passive perimeter & MCP posture triage...")
     c = conn.cursor()
     cols = _lead_cols(conn)
-    order_clause = "ORDER BY COALESCE(lead_score, 0) DESC LIMIT 15" if "lead_score" in cols else ""
+    prof = os.getenv("TARGET_PROFILE", "smb").strip().lower()
+    if "lead_score" in cols:
+        if prof in {"ai", "ai_saas", "mcp", "saas"}:
+            order_clause = (
+                "ORDER BY CASE WHEN domain LIKE '%.ai' OR domain LIKE '%.io' OR domain LIKE '%.dev' "
+                "OR domain LIKE '%.app' OR domain LIKE '%.run' THEN 0 ELSE 1 END ASC, "
+                "COALESCE(lead_score, 0) DESC LIMIT 20"
+            )
+        else:
+            order_clause = "ORDER BY COALESCE(lead_score, 0) DESC LIMIT 15"
+    else:
+        order_clause = ""
     leads = c.execute(
         f"SELECT domain, company_name FROM leads WHERE status IN ('QUEUED', 'PENDING') {order_clause};"
     ).fetchall()

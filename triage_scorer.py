@@ -18,7 +18,7 @@ GENERIC_PREFIXES = (
     "frontdesk@", "reception@", "mail@", "enquiries@", "inquiries@",
     "you@", "patient@", "patientcare@", "appointments@", "scheduling@"
 )
-AI_SAAS_ALLOWED_PREFIXES = ("hello@", "contact@", "support@", "team@")
+AI_SAAS_ALLOWED_PREFIXES = ("hello@", "contact@", "support@", "team@", "info@", "help@", "sales@", "privacy@", "business@")
 EXECUTIVE_PREFIXES = (
     "ceo@", "founder@", "cto@", "ciso@", "it@", "ops@",
     "security@", "admin@", "owner@", "president@"
@@ -69,7 +69,15 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
     dmarc = (row.get("dmarc_record") or "").strip().lower()
     ai_sev = (row.get("highest_severity") or "").strip().lower()
     ai_bullets = (row.get("outreach_bullets_json") or "").lower()
-    profile = os.getenv("TARGET_PROFILE", "smb").strip().lower()
+    profile = os.getenv("TARGET_PROFILE", "").strip().lower()
+    if not profile:
+        env_file = os.path.expanduser("~/projects/sentinel-growth-agent/.env")
+        if os.path.exists(env_file):
+            for _l in open(env_file, encoding="utf-8"):
+                if _l.strip().startswith("TARGET_PROFILE="):
+                    profile = _l.split("=", 1)[1].strip().strip('"').strip("'").lower()
+                    break
+        profile = profile or "smb"
     is_ai_mode = profile in {"ai", "ai_saas", "mcp", "saas"}
 
     # 1. Hard Disqualification Gates
