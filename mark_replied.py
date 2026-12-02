@@ -1,24 +1,21 @@
 #!/usr/bin/env python3
-import sqlite3, sys
+import sys
 from datetime import datetime, timezone
-from pathlib import Path
+from sentinel_core.config import DB_PATH
+from sentinel_core.db import connect_db
 
 if len(sys.argv) < 2:
-    raise SystemExit("Usage: python3 mark_replied.py <domain_or_email>")
+    print("Usage: python3 mark_replied.py <email_or_domain>")
+    sys.exit(1)
 
 target = sys.argv[1].strip().lower()
-conn = sqlite3.connect(Path(__file__).resolve().parent / "leads.db", timeout=30.0)
-conn.execute("PRAGMA journal_mode=WAL;")
-conn.execute("PRAGMA busy_timeout=30000;")
-now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+conn = connect_db(DB_PATH)
+now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 cur = conn.execute(
-    """
-    UPDATE leads
-    SET status = 'REPLIED', updated_at = ?
-    WHERE LOWER(domain) LIKE ? OR LOWER(COALESCE(contact_email, email)) LIKE ?
-    """,
-    (now_str, f"%{target}%", f"%{target}%"),
+    "UPDATE leads SET status='REPLIED', replied_at=?, last_contacted_at=?, updated_at=? "
+    "WHERE lower(contact_email)=? OR lower(domain)=? AND status NOT IN ('REPLIED','CONVERTED');",
+    (now, now, now, target, target),
 )
 conn.commit()
-print(f"[+] Marked {cur.rowcount} lead(s) matching '{target}' as REPLIED (suppressed from all follow-ups).")
+print(f"Marked {cur.rowcount} lead(s) as REPLIED for {target}")
 conn.close()

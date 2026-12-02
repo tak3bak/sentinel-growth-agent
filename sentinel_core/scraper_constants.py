@@ -1,5 +1,6 @@
 from __future__ import annotations
-import os, re, sqlite3
+import os, re, sqlite3, time
+from .db import connect_db
 from pathlib import Path
 from domain_blocklist import DomainBlocklist
 from .config import load_env as load_dotenv
@@ -126,7 +127,7 @@ def _next_seed_offset(namespace: str, total: int, step: int) -> int:
     try:
         state_db = BASE_DIR / "data" / "scraper_cooldowns.sqlite"
         state_db.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(state_db, timeout=5.0)
+        conn = connect_db(state_db)
         conn.execute(
             "CREATE TABLE IF NOT EXISTS auto_seeder_state (ns TEXT PRIMARY KEY, offset INTEGER NOT NULL);"
         )
