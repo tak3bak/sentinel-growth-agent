@@ -1,44 +1,25 @@
 #!/usr/bin/env python3
-import json
 import os
-import sqlite3
-import urllib.request
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
+from sentinel_core.brevo import fetch_brevo_events, send_brevo_email
+from sentinel_core.config import BASE_DIR, DB_PATH, load_env
+from sentinel_core.db import connect_db
 
-BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = Path(os.getenv("DB_PATH", BASE_DIR / "leads.db"))
 SENDER_EMAIL = os.getenv("WARM_SENDER_EMAIL", "kalen@nomadik.site")
 SENDER_NAME = os.getenv("SENDER_NAME", "Kalen Vandenbos")
 SENDER_ORG = os.getenv("SENDER_ORG", "Nomadik Security Operations")
 MAX_WARM_PER_RUN = int(os.getenv("MAX_WARM_PER_RUN", "5"))
 
 
-def _load_env() -> None:
-    env_path = BASE_DIR / ".env"
-    if not env_path.exists():
-        return
-    for line in env_path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            k, v = line.split("=", 1)
-            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
-
-
 def fetch_human_clickers(api_key: str) -> Counter:
-    req = urllib.request.Request(
-        "https://api.brevo.com/v3/smtp/statistics/events?limit=250&event=clicks",
-        headers={"api-key": api_key, "accept": "application/json"},
-    )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        events = json.loads(resp.read().decode("utf-8")).get("events", [])
+    events = fetch_brevo_events(event="clicks", limit=250, api_key=api_key)
     counts = Counter()
     for ev in events:
         em = (ev.get("email") or "").strip().lower()
         if em and "nomadik.site" not in em:
             counts[em] += 1
-    # Filter to 1..10 clicks to exclude automated link-detonation gateways (>10 clicks)
     return Counter({em: c for em, c in counts.items() if 1 <= c <= 10})
 
 
@@ -58,25 +39,20 @@ def send_plain_checkin(api_key: str, to_email: str, domain: str, company: str, a
         f"just reply here and I'll send it right over.\n\n"
         f"Best,\n{SENDER_NAME}\n{SENDER_ORG}"
     )
-    payload = json.dumps({
-        "sender": {"name": SENDER_NAME, "email": SENDER_EMAIL},
-        "replyTo": {"name": SENDER_NAME, "email": SENDER_EMAIL},
-        "to": [{"email": to_email}],
-        "subject": subject,
-        "textContent": body,
-    }).encode("utf-8")
-    req = urllib.request.Request(
-        "https://api.brevo.com/v3/smtp/email",
-        data=payload,
-        headers={"api-key": api_key, "Content-Type": "application/json", "accept": "application/json"},
-        method="POST",
+    return send_brevo_email(
+        to_email=to_email,
+        subject=subject,
+        text_body=body,
+        sender_name=SENDER_NAME,
+        sender_email=SENDER_EMAIL,
+        reply_to_email=SENDER_EMAIL,
+        include_html=False,
+        api_key=api_key,
     )
-    with urllib.request.urlopen(req, timeout=15) as resp:
-        return json.loads(resp.read().decode("utf-8")).get("messageId", "")
 
 
 def run_warm_checkins(dry_run: bool = False) -> int:
-    _load_env()
+    load_env(BASE_DIR / ".env")
     api_key = os.getenv("BREVO_API_KEY", "").strip()
     if not api_key:
         print("[!] BREVO_API_KEY missing; skipping warm clicker check-ins.")
@@ -87,11 +63,7 @@ def run_warm_checkins(dry_run: bool = False) -> int:
         print("[*] No new 1-10x human clickers found.")
         return 0
 
-    conn = sqlite3.connect(DB_PATH, timeout=30.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=30000;")
-
+    conn = connect_db(DB_PATH, row_factory=True)
     sent_count = 0
     now_iso = datetime.now(timezone.utc).isoformat()
 
