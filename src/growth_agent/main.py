@@ -1,5 +1,6 @@
 import os
 import sqlite3
+from sentinel_core.db import connect_db
 import logging
 from contextlib import contextmanager
 from typing import List, Optional, Dict, Any
@@ -21,7 +22,7 @@ STRIPE_WEBHOOK_SECRET = os.getenv("STRIPE_WEBHOOK_SECRET", "whsec_mocksecret")
 
 @contextmanager
 def get_db():
-    conn = sqlite3.connect(DB_PATH)
+    conn = connect_db(DB_PATH)
     conn.row_factory = sqlite3.Row
     try:
         yield conn
