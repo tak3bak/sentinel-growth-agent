@@ -23,6 +23,11 @@ import httpx
 
 from domain_blocklist import DomainBlocklist
 from mcp_posture import McpPostureBundle, run_mcp_posture_checks
+from sentinel_core.posture_store import (
+    ensure_ai_posture_schema,
+    load_previous_schema_hashes as _store_load_previous_schema_hashes,
+    save_results_to_sqlite,
+)
 
 BLOCKLIST = DomainBlocklist.from_json_file(
     "config/blocklist.json", db_path="data/scraper_cooldowns.sqlite"
@@ -338,47 +343,8 @@ def _dedupe_host_findings(host: str, findings: list[Finding]) -> list[Finding]:
     return deduped
 
 
-def ensure_ai_posture_schema(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS ai_posture_audits (
-            domain TEXT PRIMARY KEY,
-            scanned_at TEXT NOT NULL,
-            finding_count INTEGER NOT NULL,
-            highest_severity TEXT,
-            outreach_bullets_json TEXT NOT NULL,
-            raw_result_json TEXT NOT NULL
-        )
-        """
-    )
-    existing = {row[1] for row in conn.execute("PRAGMA table_info(ai_posture_audits)").fetchall()}
-    migrations = {
-        "schema_drift_score": "INTEGER DEFAULT 0",
-        "schema_hash": "TEXT DEFAULT ''",
-        "auth_scoping_flags": "TEXT DEFAULT '[]'",
-        "sandbox_exposure_flags": "TEXT DEFAULT '[]'",
-        "mcp_findings_json": "TEXT DEFAULT '{}'",
-    }
-    for col_name, col_def in migrations.items():
-        if col_name not in existing:
-            conn.execute(f"ALTER TABLE ai_posture_audits ADD COLUMN {col_name} {col_def}")
-
-
 def _load_previous_schema_hashes(db_path: str | None) -> dict[str, str]:
-    if not db_path:
-        return {}
-    try:
-        conn = sqlite3.connect(db_path)
-        try:
-            ensure_ai_posture_schema(conn)
-            rows = conn.execute(
-                "SELECT domain, schema_hash FROM ai_posture_audits WHERE schema_hash IS NOT NULL AND schema_hash != ''"
-            ).fetchall()
-            return {normalize_domain(str(r[0])): str(r[1]) for r in rows if r[0] and r[1]}
-        finally:
-            conn.close()
-    except Exception:
-        return {}
+    return _store_load_previous_schema_hashes(db_path, normalize_domain)
 
 
 class AsyncMcpAiScanner:
@@ -663,63 +629,6 @@ class AsyncMcpAiScanner:
         ) as client:
             tasks = [self.scan_domain(d, client) for d in domains]
             return await asyncio.gather(*tasks)
-
-
-def save_results_to_sqlite(db_path: str, results: list[DomainAuditResult]) -> None:
-    conn = sqlite3.connect(db_path)
-    try:
-        ensure_ai_posture_schema(conn)
-        rank = {"high": 0, "medium": 1, "low": 2}
-        for res in results:
-            highest = None
-            if res.findings:
-                highest = min((f.severity for f in res.findings), key=lambda s: rank.get(s, 9))
-            conn.execute(
-                """
-                INSERT INTO ai_posture_audits
-                    (
-                        domain,
-                        scanned_at,
-                        finding_count,
-                        highest_severity,
-                        outreach_bullets_json,
-                        raw_result_json,
-                        schema_drift_score,
-                        schema_hash,
-                        auth_scoping_flags,
-                        sandbox_exposure_flags,
-                        mcp_findings_json
-                    )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(domain) DO UPDATE SET
-                    scanned_at=excluded.scanned_at,
-                    finding_count=excluded.finding_count,
-                    highest_severity=excluded.highest_severity,
-                    outreach_bullets_json=excluded.outreach_bullets_json,
-                    raw_result_json=excluded.raw_result_json,
-                    schema_drift_score=excluded.schema_drift_score,
-                    schema_hash=excluded.schema_hash,
-                    auth_scoping_flags=excluded.auth_scoping_flags,
-                    sandbox_exposure_flags=excluded.sandbox_exposure_flags,
-                    mcp_findings_json=excluded.mcp_findings_json
-                """,
-                (
-                    res.domain,
-                    res.scanned_at,
-                    len(res.findings),
-                    highest,
-                    json.dumps(res.outreach_bullets()),
-                    res.to_json(),
-                    res.schema_drift_score,
-                    res.schema_hash,
-                    json.dumps(res.auth_scoping_flags),
-                    json.dumps(res.sandbox_exposure_flags),
-                    json.dumps(res.mcp_posture_summary()),
-                ),
-            )
-        conn.commit()
-    finally:
-        conn.close()
 
 
 async def _cli_main() -> None:
