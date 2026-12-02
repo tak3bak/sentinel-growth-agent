@@ -11,6 +11,9 @@ import urllib.request
 
 from domain_blocklist import DomainBlocklist
 from mcp_ai_scanner import ensure_ai_posture_schema
+from sentinel_core.brevo import check_daily_quota as _core_check_daily_quota, render_clean_html
+from sentinel_core.config import load_env
+from sentinel_core.db import connect_db
 
 BLOCKLIST = DomainBlocklist.from_json_file(
     "config/blocklist.json", db_path="data/scraper_cooldowns.sqlite"
@@ -28,15 +31,8 @@ SEED_TARGETS = [
 
 
 def load_credentials():
-    api_key = os.getenv("BREVO_API_KEY")
-    if not api_key and os.path.exists(ENV_PATH):
-        with open(ENV_PATH, "r", encoding="utf-8") as f:
-            for line in f:
-                if line.strip().startswith("BREVO_API_KEY="):
-                    api_key = line.strip().split("=", 1)[1].strip().strip("\"'")
-                    os.environ["BREVO_API_KEY"] = api_key
-                    break
-    return api_key
+    load_env(ENV_PATH)
+    return os.getenv("BREVO_API_KEY")
 
 
 def stage_ingestion(conn):
@@ -251,13 +247,7 @@ def resolve_checkout_link(customer_email, domain="", tier="CORE"):
 
 
 def check_daily_quota(db_path=DB_PATH, daily_cap=280):
-    c = sqlite3.connect(db_path, timeout=30.0)
-    c.execute("PRAGMA busy_timeout=30000;")
-    used = c.execute(
-        "SELECT COUNT(*) FROM leads WHERE dispatched_at >= datetime('now', '-24 hours') AND status IN ('DISPATCHED', 'DISPATCHED_ACTIVE', 'FOLLOWUP_SENT', 'COMPLETED', 'REPLIED');"
-    ).fetchone()[0]
-    c.close()
-    return used, used < daily_cap
+    return _core_check_daily_quota(db_path=db_path, daily_cap=daily_cap, cold_only=True)
 
 
 def _lookup_audit_params(conn, domain, company, contact, recon):
@@ -420,23 +410,10 @@ def stage_dispatch(conn, api_key, live_send=False, db_path=DB_PATH):
     return count
 
 
-def render_clean_html(text_body: str) -> str:
-    escaped = html_lib.escape(text_body)
-    linked = re.sub(r"(https?://[^\s<]+)", r'<a href="\1">\1</a>', escaped)
-    paras = [f"<p>{b.strip().replace(chr(10), '<br>')}</p>" for b in linked.split("\n\n") if b.strip()]
-    return (
-        '<html><body style="font-family:sans-serif;font-size:14px;line-height:1.5;color:#111;">'
-        + "".join(paras)
-        + "</body></html>"
-    )
-
-
 def main():
     live_send = "--send" in sys.argv[1:]
     api_key = load_credentials()
-    conn = sqlite3.connect(DB_PATH, timeout=30.0)
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=30000;")
+    conn = connect_db(DB_PATH)
     try:
         stage_ingestion(conn)
         stage_recon(conn)
