@@ -167,3 +167,63 @@ def test_sqlite_migration_and_brevo_outreach_formatting(tmp_path):
     assert "MCP_FINDING_SUMMARY" in payload["params"]
     assert payload["params"]["SCHEMA_DRIFT_SCORE"] == bundle.schema_drift.score
     assert "Sandbox & Network Exposure" in payload["params"]["MCP_RISK_CATEGORY"]
+
+def test_format_mcp_outreach_context_dedup_and_permissive_cors():
+    from types import SimpleNamespace
+    import ai_posture_outreach as apo
+
+    audit = SimpleNamespace(
+        schema_drift_score=0,
+        schema_drift_flags=[],
+        auth_scoping_flags=[],
+        sandbox_exposure_flags=[],
+        findings=[
+            {
+                "category": "permissive_cors",
+                "severity": "high",
+                "summary": "[HIGH] Arbitrary Origin reflection in CORS policy with Allow-Credentials: true",
+            },
+            {
+                "category": "permissive_cors",
+                "severity": "high",
+                "summary": "[HIGH] Arbitrary Origin reflection in CORS policy with Allow-Credentials: true",
+            },
+            {
+                "category": "mcp_exposure",
+                "severity": "high",
+                "summary": "[HIGH] Public MCP discovery manifest exposed",
+            },
+            {
+                "category": "mcp_exposure",
+                "severity": "high",
+                "summary": "Public MCP discovery manifest exposed",
+            },
+        ],
+    )
+    bullets = [
+        "[HIGH] Arbitrary Origin reflection in CORS policy with Allow-Credentials: true (https://api.example.ai)",
+        "[HIGH] Public MCP discovery manifest exposed (https://api.example.ai/.well-known/mcp.json)",
+    ]
+
+    ctx = apo.format_mcp_outreach_context(audit, bullets)
+
+    assert "Sandbox & Network Exposure" in ctx["MCP_RISK_CATEGORY"]
+    assert ctx["MCP_FINDING_SUMMARY"] == (
+        "Arbitrary Origin reflection in CORS policy with Allow-Credentials: true; "
+        "Public MCP discovery manifest exposed"
+    )
+    assert "[HIGH]" not in ctx["MCP_FINDING_SUMMARY"]
+    assert ctx["MCP_FLAGS"] == "none"
+
+    payload = apo.build_brevo_payload(
+        {
+            "domain": "example.ai",
+            "company": "Example AI",
+            "email": "security@example.ai",
+        },
+        audit=audit,
+        combined_bullets=bullets,
+    )
+    assert payload is not None
+    assert payload["params"]["MCP_FINDING_SUMMARY"] == ctx["MCP_FINDING_SUMMARY"]
+    assert "Sandbox & Network Exposure" in payload["subject"]
