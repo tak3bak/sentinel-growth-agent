@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Deterministic SMB Lead Scoring Gate for Nomadik Security Operations (leads.db).
+Deterministic Lead Scoring Gate for Nomadik Security Operations (leads.db).
 Filters non-production subdomains, generic role inboxes, non-commercial TLDs,
 and calibrates CORE vs. EMERGENCY_1499 routing with priority queuing.
 """
@@ -18,6 +18,7 @@ GENERIC_PREFIXES = (
     "frontdesk@", "reception@", "mail@", "enquiries@", "inquiries@",
     "you@", "patient@", "patientcare@", "appointments@", "scheduling@"
 )
+AI_SAAS_ALLOWED_PREFIXES = ("hello@", "contact@", "support@", "team@")
 EXECUTIVE_PREFIXES = (
     "ceo@", "founder@", "cto@", "ciso@", "it@", "ops@",
     "security@", "admin@", "owner@", "president@"
@@ -43,10 +44,10 @@ DISQUALIFY_MARKERS = (
 
 
 def get_conn() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH, timeout=5.0)
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
+    conn.execute("PRAGMA busy_timeout=30000;")
     return conn
 
 
@@ -68,6 +69,8 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
     dmarc = (row.get("dmarc_record") or "").strip().lower()
     ai_sev = (row.get("highest_severity") or "").strip().lower()
     ai_bullets = (row.get("outreach_bullets_json") or "").lower()
+    profile = os.getenv("TARGET_PROFILE", "smb").strip().lower()
+    is_ai_mode = profile in {"ai", "ai_saas", "mcp", "saas"}
 
     # 1. Hard Disqualification Gates
     if not email:
@@ -76,7 +79,9 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
         return 0, "DISQUALIFIED", "NONE", "non_commercial_tld"
     if any(domain.startswith(sub) or f".{sub}" in domain for sub in NON_PROD_SUBDOMAINS):
         return 0, "DISQUALIFIED", "NONE", "non_prod_subdomain"
-    if any(email.startswith(p) for p in GENERIC_PREFIXES):
+
+    is_ai_shared_inbox = is_ai_mode and any(email.startswith(p) for p in AI_SAAS_ALLOWED_PREFIXES)
+    if any(email.startswith(p) for p in GENERIC_PREFIXES) and not is_ai_shared_inbox:
         return 10, "DISQUALIFIED", "NONE", "generic_inbox_only"
     if any(m in recon or m in domain for m in DISQUALIFY_MARKERS):
         return 0, "DISQUALIFIED", "NONE", "parked_or_excluded_platform"
@@ -91,12 +96,12 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
 
     commercial_signals = (
         "/login", "/portal", "/app", "stripe", "hubspot",
-        "intercom", "saas", "api", "platform"
+        "intercom", "saas", "api", "platform", "mcp", "agent", "llm"
     )
-    if any(sig in recon for sig in commercial_signals):
+    if any(sig in recon or sig in ai_bullets for sig in commercial_signals):
         score += 15
-    elif recon.strip():
-        score += 8
+    elif recon.strip() or is_ai_mode:
+        score += 10
 
     # 3. Severity & Monetization Routing (Max 40 pts)
     combined_issues = f"{findings} {ai_bullets}"
@@ -105,7 +110,8 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
         "exposed_api", "subdomain_takeover", "dangling_cname",
         "exposed_s3", "open_bucket", "exposed_backup", "sql_dump",
         "unauthenticated_webhook", "secret_key", "api_key_exposed",
-        "spf_permerror", "spoofable_domain", "rce", "critical"
+        "spf_permerror", "spoofable_domain", "rce", "critical",
+        "unauthenticated mcp", "stdio_subprocess", "wildcard_oauth"
     )
     dmarc_gap = (not dmarc) or ("p=none" in dmarc) or ("missing_dmarc" in combined_issues)
     med_sev = ("cors", "spf", "csp", "hsts", "header", "mcp", "ssl", "tls")
@@ -113,7 +119,7 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
     if ai_sev in ("critical", "high") or any(s in combined_issues for s in true_emergency):
         score += 40
         tier = "EMERGENCY_1499"
-    elif dmarc_gap or any(s in combined_issues for s in med_sev):
+    elif dmarc_gap or any(s in combined_issues for s in med_sev) or is_ai_mode:
         score += 30
         tier = "CORE"
     else:
@@ -121,7 +127,9 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
 
     # 4. Decision-Maker Reachability (Max 25 pts)
     is_role_alias = any(email.startswith(p) for p in EXECUTIVE_PREFIXES)
-    if not is_role_alias:
+    if is_ai_shared_inbox:
+        score += 18
+    elif not is_role_alias:
         score += 25  # Named individual decision-maker inbox
     elif any(t in title for t in DECISION_TITLES):
         score += 22
@@ -138,41 +146,43 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
 
 def run_backfill_and_triage() -> None:
     conn = get_conn()
-    rows = conn.execute("""
-        SELECT l.*, a.highest_severity, a.outreach_bullets_json
-        FROM leads l
-        LEFT JOIN ai_posture_audits a ON l.domain = a.domain;
-    """).fetchall()
+    try:
+        rows = conn.execute("""
+            SELECT l.*, a.highest_severity, a.outreach_bullets_json
+            FROM leads l
+            LEFT JOIN ai_posture_audits a ON l.domain = a.domain;
+        """).fetchall()
 
-    now_iso = datetime.now(timezone.utc).isoformat()
-    counts = {"QUEUED": 0, "LOW_PRIORITY": 0, "DISQUALIFIED": 0, "SKIPPED_ACTIVE": 0}
-    skip_statuses = {
-        "MONETIZED_OUTREACH", "CONTACTED", "DISPATCHED",
-        "DISPATCHED_ACTIVE", "SENT", "REPLIED", "CONVERTED"
-    }
+        now_iso = datetime.now(timezone.utc).isoformat()
+        counts = {"QUEUED": 0, "LOW_PRIORITY": 0, "DISQUALIFIED": 0, "SKIPPED_ACTIVE": 0}
+        skip_statuses = {
+            "MONETIZED_OUTREACH", "CONTACTED", "DISPATCHED",
+            "DISPATCHED_ACTIVE", "SENT", "REPLIED", "CONVERTED"
+        }
 
-    for r in rows:
-        row_dict = dict(r)
-        cur_status = (row_dict.get("status") or "").strip().upper()
-        if cur_status in skip_statuses:
-            counts["SKIPPED_ACTIVE"] += 1
-            continue
+        for r in rows:
+            row_dict = dict(r)
+            cur_status = (row_dict.get("status") or "").strip().upper()
+            if cur_status in skip_statuses:
+                counts["SKIPPED_ACTIVE"] += 1
+                continue
 
-        score, new_status, tier, dq_reason = score_and_gate_lead(row_dict)
-        counts[new_status] += 1
+            score, new_status, tier, dq_reason = score_and_gate_lead(row_dict)
+            counts[new_status] += 1
 
-        conn.execute(
-            """
-            UPDATE leads
-            SET lead_score = ?, status = ?, recommended_tier = ?,
-                disqualify_reason = ?, triaged_at = ?, updated_at = ?
-            WHERE id = ?;
-            """,
-            (score, new_status, tier, dq_reason, now_iso, now_iso, row_dict["id"])
-        )
+            conn.execute(
+                """
+                UPDATE leads
+                SET lead_score = ?, status = ?, recommended_tier = ?,
+                    disqualify_reason = ?, triaged_at = ?, updated_at = ?
+                WHERE id = ?;
+                """,
+                (score, new_status, tier, dq_reason, now_iso, now_iso, row_dict["id"])
+            )
 
-    conn.commit()
-    conn.close()
+        conn.commit()
+    finally:
+        conn.close()
     print(f"[DONE] Triage Summary: {counts}")
 
 
