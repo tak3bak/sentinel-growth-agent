@@ -5,6 +5,15 @@ import sys
 import time
 
 base_dir = os.path.expanduser("~/projects/sentinel-growth-agent")
+env_path = os.path.join(base_dir, ".env")
+if os.path.exists(env_path):
+    with open(env_path, encoding="utf-8") as _ef:
+        for _line in _ef:
+            _line = _line.strip()
+            if not _line or _line.startswith("#") or "=" not in _line:
+                continue
+            _k, _v = _line.split("=", 1)
+            os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
 scraper_path = os.path.join(base_dir, "auto_scraper.py")
 triage_path = os.path.join(base_dir, "triage_scorer.py")
 orchestrator_path = os.path.join(base_dir, "pipeline_orchestrator.py")
