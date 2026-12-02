@@ -240,11 +240,22 @@ def format_mcp_outreach_context(
     bullets: list[str],
 ) -> dict[str, Any]:
     """Derive Brevo template params for MCP posture findings (schema drift, auth scoping, sandbox exposure)."""
+    import re as _re
+
     schema_drift_score = 0
     schema_drift_flags: list[str] = []
     auth_scoping_flags: list[str] = []
     sandbox_exposure_flags: list[str] = []
     mcp_summaries: list[str] = []
+
+    relevant_categories = {
+        "mcp_exposure",
+        "mcp_schema_drift",
+        "mcp_auth_scoping",
+        "mcp_sandbox_exposure",
+        "ai_manifest",
+        "permissive_cors",
+    }
 
     if audit is not None:
         schema_drift_score = int(getattr(audit, "schema_drift_score", 0) or 0)
@@ -254,29 +265,54 @@ def format_mcp_outreach_context(
         for f in getattr(audit, "findings", None) or []:
             cat = f.get("category") if isinstance(f, dict) else getattr(f, "category", "")
             summ = f.get("summary") if isinstance(f, dict) else getattr(f, "summary", "")
-            if cat in ("mcp_exposure", "mcp_schema_drift", "mcp_auth_scoping", "mcp_sandbox_exposure", "ai_manifest") and summ:
-                mcp_summaries.append(str(summ))
+            if cat in relevant_categories and summ:
+                cleaned = _re.sub(r"^\[(?:HIGH|MEDIUM|LOW|INFO|CRITICAL)\]\s*", "", str(summ).strip())
+                if cleaned:
+                    mcp_summaries.append(cleaned)
 
     categories: list[str] = []
-    if sandbox_exposure_flags or any("sandbox" in b.lower() or "stdio" in b.lower() or "loopback" in b.lower() for b in bullets):
+    joined_bullets = " ".join(b.lower() for b in bullets)
+    if (
+        sandbox_exposure_flags
+        or any(
+            kw in joined_bullets
+            for kw in (
+                "sandbox",
+                "stdio",
+                "loopback",
+                "allow-credentials",
+                "origin reflection",
+                "wildcard cors",
+            )
+        )
+    ):
         categories.append("Sandbox & Network Exposure")
-    if auth_scoping_flags or any("oauth" in b.lower() or "unauthenticated mcp" in b.lower() or "scope" in b.lower() for b in bullets):
+    if auth_scoping_flags or any(
+        kw in joined_bullets
+        for kw in ("oauth", "unauthenticated mcp", "scope", "www-authenticate")
+    ):
         categories.append("Authentication & Token Scoping")
-    if schema_drift_flags or schema_drift_score > 0 or any("schema" in b.lower() or "listchanged" in b.lower() for b in bullets):
+    if schema_drift_flags or schema_drift_score > 0 or any(
+        kw in joined_bullets for kw in ("schema", "listchanged")
+    ):
         categories.append("Tool Schema Drift")
-
     if not categories:
-        joined = " ".join(b.lower() for b in bullets)
-        if any(kw in joined for kw in AI_MCP_KEYWORDS):
+        if any(kw in joined_bullets for kw in AI_MCP_KEYWORDS):
             categories.append("AI / MCP Endpoint Exposure")
         else:
             categories.append("Perimeter & DNS Posture")
 
     all_flags = list(dict.fromkeys(sandbox_exposure_flags + auth_scoping_flags + schema_drift_flags))
+    deduped_summaries = list(dict.fromkeys(mcp_summaries))
+    fallback_bullet = _re.sub(
+        r"^\[(?:HIGH|MEDIUM|LOW|INFO|CRITICAL)\]\s*",
+        "",
+        (bullets[0] if bullets else "No active MCP posture issues detected.").strip(),
+    )
     mcp_summary_text = (
-        "; ".join(mcp_summaries[:3])
-        if mcp_summaries
-        else (bullets[0] if bullets else "No active MCP posture issues detected.")
+        "; ".join(deduped_summaries[:3])
+        if deduped_summaries
+        else fallback_bullet
     )
 
     return {
@@ -285,7 +321,6 @@ def format_mcp_outreach_context(
         "SCHEMA_DRIFT_SCORE": schema_drift_score,
         "MCP_FLAGS": ", ".join(all_flags) if all_flags else "none",
     }
-
 
 def _select_briefing_url(bullets: list[str]) -> tuple[str, bool]:
     joined = " ".join(str(b).lower() for b in bullets)
