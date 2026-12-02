@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import os
+import sys
 from collections import Counter
 from datetime import datetime, timezone
+
 from sentinel_core.brevo import fetch_brevo_events, send_brevo_email
 from sentinel_core.config import BASE_DIR, DB_PATH, load_env
 from sentinel_core.db import connect_db
@@ -9,7 +11,6 @@ from sentinel_core.db import connect_db
 SENDER_EMAIL = os.getenv("WARM_SENDER_EMAIL", "kalen@nomadik.site")
 SENDER_NAME = os.getenv("SENDER_NAME", "Kalen Vandenbos")
 SENDER_ORG = os.getenv("SENDER_ORG", "Nomadik Security Operations")
-MAX_WARM_PER_RUN = int(os.getenv("MAX_WARM_PER_RUN", "5"))
 
 
 def fetch_human_clickers(api_key: str) -> Counter:
@@ -19,28 +20,31 @@ def fetch_human_clickers(api_key: str) -> Counter:
         em = (ev.get("email") or "").strip().lower()
         if em and "nomadik.site" not in em:
             counts[em] += 1
-    return Counter({em: c for em, c in counts.items() if 1 <= c <= 10})
+    return counts
 
 
-def send_plain_checkin(api_key: str, to_email: str, domain: str, company: str, ai_hook: str) -> str:
-    hook_clean = (ai_hook or "").strip()
-    if hook_clean:
-        subject = f"Quick note on {domain} ({hook_clean[:48]})"
-        detail = f"regarding {hook_clean}"
-    else:
-        subject = f"Quick question on {domain}'s perimeter report"
-        detail = "regarding the passive perimeter & DMARC/SPF findings"
-
+def send_plain_checkin(
+    api_key: str,
+    to_email: str,
+    domain: str,
+    company: str,
+    ai_hook: str,
+) -> str:
+    hook_line = ai_hook.strip() if ai_hook and ai_hook.strip() else (
+        f"I noticed engagement on the security & perimeter check for {domain}."
+    )
     body = (
-        f"Hi {company or domain} Team,\n\n"
-        f"Saw you checked out our passive security report for {domain} {detail}. "
-        f"If you'd like the raw technical breakdown or exact edge remediation config, "
-        f"just reply here and I'll send it right over.\n\n"
-        f"Best,\n{SENDER_NAME}\n{SENDER_ORG}"
+        f"Hi,\n\n"
+        f"{hook_line}\n\n"
+        f"If you want the exact breakdown or quick hardening steps for {company} ({domain}), "
+        f"just reply here and I will share the specifics.\n\n"
+        f"Best,\n"
+        f"{SENDER_NAME}\n"
+        f"{SENDER_ORG}"
     )
     return send_brevo_email(
         to_email=to_email,
-        subject=subject,
+        subject=f"Quick follow-up on {domain}",
         text_body=body,
         sender_name=SENDER_NAME,
         sender_email=SENDER_EMAIL,
@@ -59,7 +63,7 @@ def run_warm_checkins(dry_run: bool = False) -> int:
 
     clickers = fetch_human_clickers(api_key)
     if not clickers:
-        print("[*] No new 1-10x human clickers found.")
+        print("[*] No new human clickers found.")
         return 0
 
     conn = connect_db(DB_PATH, row_factory=True)
@@ -67,8 +71,6 @@ def run_warm_checkins(dry_run: bool = False) -> int:
     now_iso = datetime.now(timezone.utc).isoformat()
 
     for email, clicks in clickers.most_common():
-        if sent_count >= MAX_WARM_PER_RUN:
-            break
         row = conn.execute(
             """
             SELECT id, domain, company_name, status, ai_hook, outreach_notes
@@ -80,6 +82,7 @@ def run_warm_checkins(dry_run: bool = False) -> int:
         ).fetchone()
         if not row:
             continue
+
         status = (row["status"] or "").upper()
         notes = row["outreach_notes"] or ""
         if status in ("REPLIED", "CONVERTED", "DISQUALIFIED", "BOUNCED"):
@@ -113,5 +116,4 @@ def run_warm_checkins(dry_run: bool = False) -> int:
 
 
 if __name__ == "__main__":
-    import sys
     run_warm_checkins(dry_run="--dry-run" in sys.argv)

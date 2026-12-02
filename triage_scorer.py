@@ -53,7 +53,7 @@ DISQUALIFY_MARKERS = (
 
 
 def get_conn() -> sqlite3.Connection:
-    conn = connect_db(DB_PATH, timeout=30.0)
+    conn = connect_db(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
     conn.execute("PRAGMA busy_timeout=30000;")
