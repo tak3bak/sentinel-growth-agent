@@ -167,7 +167,7 @@ def run_backfill_and_triage() -> None:
         now_iso = datetime.now(timezone.utc).isoformat()
         counts = {"QUEUED": 0, "LOW_PRIORITY": 0, "DISQUALIFIED": 0, "SKIPPED_ACTIVE": 0}
         skip_statuses = {
-            "MONETIZED_OUTREACH", "CONTACTED", "DISPATCHED",
+            "CONTACTED", "DISPATCHED",
             "DISPATCHED_ACTIVE", "SENT", "REPLIED", "CONVERTED"
         }
 
@@ -179,7 +179,11 @@ def run_backfill_and_triage() -> None:
                 continue
 
             score, new_status, tier, dq_reason = score_and_gate_lead(row_dict)
-            counts[new_status] += 1
+            if cur_status == "MONETIZED_OUTREACH" and new_status == "QUEUED":
+                new_status = "MONETIZED_OUTREACH"
+                counts["SKIPPED_ACTIVE"] += 1
+            else:
+                counts[new_status] += 1
 
             conn.execute(
                 """

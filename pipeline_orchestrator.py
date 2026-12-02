@@ -122,7 +122,7 @@ def _sync_audit_findings_to_leads(conn, domains):
     for dom in domains:
         row = c.execute(
             """
-            SELECT outreach_bullets_json, schema_drift_score, auth_scoping_flags, sandbox_exposure_flags
+            SELECT outreach_bullets_json, schema_drift_score, auth_scoping_flags, sandbox_exposure_flags, highest_severity
             FROM ai_posture_audits
             WHERE domain = ?;
             """,
@@ -134,12 +134,16 @@ def _sync_audit_findings_to_leads(conn, domains):
         if not bullets:
             continue
         formatted = "\n".join([f" - {b}" for b in bullets[:4]])
+        sev = str(row[4] or "").strip().lower()
+        escalate_sql = ""
+        if sev in ("critical", "high") and "recommended_tier" in lead_cols and "lead_score" in lead_cols:
+            escalate_sql = ", recommended_tier = 'EMERGENCY_1499', lead_score = MAX(COALESCE(lead_score, 0), 85)"
         if "ai_hook" in lead_cols:
             c.execute(
-                """
+                f"""
                 UPDATE leads
                 SET recon_summary = ?,
-                    ai_hook = ?,
+                    ai_hook = ?{escalate_sql},
                     updated_at = datetime('now')
                 WHERE domain = ?;
                 """,
