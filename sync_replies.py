@@ -177,7 +177,7 @@ def sync_replies(db_path=DB_PATH):
         print("[Reply Sync] No new campaign replies.")
         return 0
 
-    c = connect_db(str(db_path), timeout=30.0)
+    c = connect_db(str(db_path))
     c.execute("PRAGMA journal_mode=WAL;")
     c.execute("PRAGMA busy_timeout=30000;")
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
