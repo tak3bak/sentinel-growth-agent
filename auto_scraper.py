@@ -61,7 +61,9 @@ DEFAULT_DISCOVERY_KEYWORDS = (
 
 AI_SAAS_DISCOVERY_KEYWORDS = (
     "aiagent,mcpserver,llmops,devtools,aiplatform,saasapi,copilot,vectorsearch,"
-    "workflowai,dataapi,agentic,ragpipeline,modelserving,inference,aigateway,cloudapi"
+    "workflowai,dataapi,agentic,ragpipeline,modelserving,inference,aigateway,cloudapi,"
+    "mcpcloud,mcpclient,agentplatform,oauthserver,contextprotocol,aiassistant,llmproxy,"
+    "voiceagent,codeagent,enterpriseai,aisdk,mlops,embeddings,knowledgebase,automationai"
 )
 
 DEFAULT_SEARCH_QUERIES = [
@@ -105,6 +107,11 @@ DEFAULT_SEARCH_QUERIES = [
 
 AI_SAAS_SEARCH_QUERIES = [
     '"model context protocol" OR "mcp server" "contact@" OR "hello@" OR "support@"',
+    '"mcp server" "oauth" OR "authentication" "docs" "hello@" OR "support@"',
+    '"well-known/oauth-protected-resource" OR "oauth-authorization-server" "mcp"',
+    '"well-known/mcp.json" OR "mcp-server" "api" "support@" OR "hello@"',
+    '"streamable http" OR "sse" "mcp server" "api" "contact@" OR "hello@"',
+    '"claude desktop" OR "cursor" "mcp server" "api key" "support@" OR "hello@"',
     '"ai agent" "api" "hello@" OR "contact@" OR "support@"',
     '"llm" "platform" "openapi" "contact@" OR "hello@"',
     '"developer tools" "api" "support@" OR "hello@"',
@@ -112,6 +119,9 @@ AI_SAAS_SEARCH_QUERIES = [
     '"vector database" OR "rag" "ai" "contact@" OR "hello@"',
     '"b2b saas" "api documentation" "hello@" OR "support@"',
     '"ai copilot" "enterprise" "contact@" OR "hello@"',
+    '"agentic workflow" OR "ai sdk" "documentation" "hello@" OR "team@"',
+    '"ai gateway" OR "llm proxy" "enterprise" "contact@" OR "support@"',
+    '"voice ai" OR "conversational ai" "api" "hello@" OR "contact@"',
 ]
 
 
