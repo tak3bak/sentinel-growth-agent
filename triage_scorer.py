@@ -39,7 +39,7 @@ DISQUALIFY_MARKERS = (
     "stripe.com", "fastly.com", "google.com", "microsoft.com",
     "amazon.com", "apple.com", "meta.com", "shopify.com",
     "sentinel-node-", "edge-gateway-", "vault-mesh-",
-    "cloudflaressl.com", "denver.com", "colorado.com"
+    "cloudflaressl.com", "denver.com", "colorado.com", "forbes.com", "baltimoresun.com", "sltrib.com", "hellomagazine.com", "b2bnn.com", "thisoldhouse.com", "journalstar.com", "collegefootballnetwork.com", "nytimes.com", "wsj.com", "washingtonpost.com", "cnn.com", "reuters.com", "bloomberg.com", "techcrunch.com", "theverge.com", "wired.com", "businessinsider.com"
 )
 
 

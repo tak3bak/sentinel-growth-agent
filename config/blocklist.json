@@ -32,5 +32,25 @@
     ".azurewebsites.net": "cloud_infra",
     ".gov": "out_of_scope_tld",
     ".mil": "out_of_scope_tld"
-  }
+  },
+  "blocked_domains": [
+    "b2bnn.com",
+    "baltimoresun.com",
+    "bloomberg.com",
+    "businessinsider.com",
+    "cnn.com",
+    "collegefootballnetwork.com",
+    "forbes.com",
+    "hellomagazine.com",
+    "journalstar.com",
+    "nytimes.com",
+    "reuters.com",
+    "sltrib.com",
+    "techcrunch.com",
+    "theverge.com",
+    "thisoldhouse.com",
+    "washingtonpost.com",
+    "wired.com",
+    "wsj.com"
+  ]
 }
