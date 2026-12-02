@@ -145,19 +145,21 @@ def sync_replies(db_path=DB_PATH):
     u, pw = os.getenv("IMAP_USER", "").strip(), os.getenv("IMAP_PASSWORD", "").strip()
 
     senders = set()
+    used_source = False
     if worker_url and sync_token:
+        used_source = True
         try:
             senders = fetch_cf_worker_senders(worker_url, sync_token)
         except Exception as e:
             print(f"[Reply Sync] [!] Cloudflare Worker error: {e}")
-            return 0
-    elif cf_token:
+    if not senders and cf_token:
+        used_source = True
         try:
             senders = fetch_cf_kv_senders(cf_token, account_id=cf_acc, namespace_id=cf_kv_id)
         except Exception as e:
             print(f"[Reply Sync] [!] Cloudflare KV error: {e}")
-            return 0
-    elif u and pw:
+    if not senders and u and pw:
+        used_source = True
         try:
             senders = fetch_senders(
                 os.getenv("IMAP_HOST", "imap.gmail.com").strip(),
@@ -168,11 +170,9 @@ def sync_replies(db_path=DB_PATH):
             )
         except Exception as e:
             print(f"[Reply Sync] [!] IMAP error: {e}")
-            return 0
-    else:
+    if not used_source:
         print("[Reply Sync] No Cloudflare Worker/KV credentials or IMAP credentials set in .env; skipping.")
         return 0
-
     if not senders:
         print("[Reply Sync] No new campaign replies.")
         return 0
@@ -183,14 +183,29 @@ def sync_replies(db_path=DB_PATH):
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     ph = ",".join("?" for _ in ACTIVE)
     tot = 0
+    lead_cols = {r[1] for r in c.execute("PRAGMA table_info(leads)").fetchall()}
+    set_clauses = ["status='REPLIED'"]
+    if "replied_at" in lead_cols:
+        set_clauses.append("replied_at=?")
+    if "last_contacted_at" in lead_cols:
+        set_clauses.append("last_contacted_at=?")
+    if "updated_at" in lead_cols:
+        set_clauses.append("updated_at=?")
+    set_sql = ", ".join(set_clauses)
+    ts_params = tuple(
+        now for col in ("replied_at", "last_contacted_at", "updated_at") if col in lead_cols
+    )
+
     for em in sorted(senders):
         dom = re.sub(r"^www\.", "", em.split("@", 1)[1].lower())
-        sql = (
-            f"UPDATE leads SET status='REPLIED', updated_at=? WHERE status IN ({ph}) AND LOWER(COALESCE(contact_email,email))=?"
+        where_sql = (
+            f"WHERE status IN ({ph}) AND LOWER(COALESCE(contact_email,email))=?"
             if dom in FREE
-            else f"UPDATE leads SET status='REPLIED', updated_at=? WHERE status IN ({ph}) AND (LOWER(domain)=? OR LOWER(COALESCE(contact_email,email))=?)"
+            else f"WHERE status IN ({ph}) AND (LOWER(domain)=? OR LOWER(COALESCE(contact_email,email))=?)"
         )
-        cur = c.execute(sql, (now, *ACTIVE, em) if dom in FREE else (now, *ACTIVE, dom, em))
+        sql = f"UPDATE leads SET {set_sql} {where_sql}"
+        match_params = (em,) if dom in FREE else (dom, em)
+        cur = c.execute(sql, (*ts_params, *ACTIVE, *match_params))
         if cur.rowcount > 0:
             c.commit()
             tot += cur.rowcount
