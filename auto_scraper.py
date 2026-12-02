@@ -181,7 +181,7 @@ def _resolve_discovery_keywords() -> list[str]:
     env_kw = os.getenv("DISCOVERY_KEYWORDS", "").strip()
     if env_kw:
         return [q.strip() for q in env_kw.split(",") if q.strip()]
-    if TARGET_PROFILE in {"ai", "mcp", "saas"}:
+    if TARGET_PROFILE in {"ai", "ai_saas", "mcp", "saas"}:
         return [q.strip() for q in AI_SAAS_DISCOVERY_KEYWORDS.split(",") if q.strip()]
     kws, _ = _generate_dynamic_smb_seeds()
     return kws
@@ -191,7 +191,7 @@ def _resolve_search_queries() -> list[str]:
     env_sq = os.getenv("SEARCH_QUERIES", "").strip()
     if env_sq:
         return [q.strip() for q in env_sq.split("|") if q.strip()]
-    if TARGET_PROFILE in {"ai", "mcp", "saas"}:
+    if TARGET_PROFILE in {"ai", "ai_saas", "mcp", "saas"}:
         return list(AI_SAAS_SEARCH_QUERIES)
     _, sqs = _generate_dynamic_smb_seeds()
     return sqs
@@ -265,7 +265,7 @@ EXCLUDED_DOMAINS = {
 }
 
 NON_PROD_LABELS = {"staging", "stage", "dev", "test", "qa", "uat", "sandbox"}
-PREFERRED_PREFIXES = ("founder@", "ceo@", "owner@", "president@", "cto@", "ciso@", "ops@", "it@", "admin@")
+PREFERRED_PREFIXES = ("founder@", "ceo@", "cto@", "ciso@", "owner@", "president@", "ops@", "it@", "admin@", "hello@", "contact@", "support@", "team@", "info@")
 EXCLUDED_EMAIL_PREFIXES = ("security@", "abuse@", "postmaster@", "hostmaster@", "noc@", "noreply@", "no-reply@")
 GENERIC_TITLES = {
     "welcome",
@@ -355,7 +355,7 @@ def enrich_domain_metadata(domain: str, timeout: float = 4.5) -> tuple[str, str]
     raw_company_name = ""
     email_pattern = re.compile(r"[a-zA-Z0-9._%+-]+@" + re.escape(domain), re.I)
 
-    probe_paths = ("", "/contact", "/contact-us", "/about", "/team", "/our-team", "/leadership", "/privacy")
+    probe_paths = ("", "/contact", "/contact-us", "/about", "/team", "/security", "/docs", "/.well-known/security.txt", "/privacy")
     for path in probe_paths:
         url = f"https://{domain}{path}"
         try:
