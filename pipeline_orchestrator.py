@@ -64,20 +64,21 @@ def stage_ingestion(conn):
         if col_name not in existing_cols:
             c.execute(f"ALTER TABLE leads ADD COLUMN {col_name} {col_def};")
 
-    for domain, company, contact, email in SEED_TARGETS:
-        c.execute(
-            """
-            INSERT INTO leads (domain, company_name, contact_name, contact_email, status, created_at, updated_at)
-            VALUES (?, ?, ?, ?, 'QUEUED', datetime('now'), datetime('now'))
-            ON CONFLICT(domain) DO UPDATE SET
-                company_name = excluded.company_name,
-                contact_name = excluded.contact_name,
-                contact_email = excluded.contact_email,
-                updated_at = datetime('now')
-            WHERE leads.status != 'DISPATCHED';
-            """,
-            (domain, company, contact, email),
-        )
+    if os.getenv("SEED_DEMO", "0") == "1":
+        for domain, company, contact, email in SEED_TARGETS:
+            c.execute(
+                """
+                INSERT INTO leads (domain, company_name, contact_name, contact_email, status, created_at, updated_at)
+                VALUES (?, ?, ?, ?, 'QUEUED', datetime('now'), datetime('now'))
+                ON CONFLICT(domain) DO UPDATE SET
+                    company_name = excluded.company_name,
+                    contact_name = excluded.contact_name,
+                    contact_email = excluded.contact_email,
+                    updated_at = datetime('now')
+                WHERE leads.status != 'DISPATCHED';
+                """,
+                (domain, company, contact, email),
+            )
     conn.commit()
     queued = c.execute("SELECT COUNT(*) FROM leads WHERE status IN ('QUEUED', 'PENDING');").fetchone()[0]
     print(f"  [+] Stage 1 Check: Schema synced. {queued} prospects queued for scanning.")
@@ -289,6 +290,18 @@ def stage_dispatch(conn, api_key, live_send=False, db_path=DB_PATH):
     print("\n[Stage 3/4] [Outreach Dispatch] Executing email dispatch pipeline...")
     c = conn.cursor()
     cols = _lead_cols(conn)
+    if "recommended_tier" in cols:
+        c.execute(
+            """
+            UPDATE leads
+            SET status = 'DISQUALIFIED_NONE',
+                updated_at = datetime('now')
+            WHERE status = 'MONETIZED_OUTREACH'
+              AND UPPER(TRIM(COALESCE(recommended_tier, ''))) = 'NONE';
+            """
+        )
+        conn.commit()
+
     tier_expr = "COALESCE(NULLIF(TRIM(recommended_tier), ''), 'CORE')" if "recommended_tier" in cols else "'CORE'"
     order_clause = (
         f"ORDER BY CASE WHEN UPPER({tier_expr}) = 'EMERGENCY_1499' THEN 0 ELSE 1 END, COALESCE(lead_score, 0) DESC"
@@ -311,6 +324,8 @@ def stage_dispatch(conn, api_key, live_send=False, db_path=DB_PATH):
         if live_send and (used + count) >= daily_cap:
             print(f"  [*] Reached COLD_DAILY_CAP ({daily_cap}/24h) mid-batch; halting cold dispatch.")
             break
+        if (rec_tier or "").strip().upper() == "NONE":
+            continue
         if not email or "@" not in email or "." not in email.split("@", 1)[-1]:
             c.execute(
                 "UPDATE leads SET status = 'SKIPPED_INVALID_EMAIL', updated_at = datetime('now') WHERE domain = ?;",
