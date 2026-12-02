@@ -33,14 +33,22 @@ NON_PROD_SUBDOMAINS = (
     "sandbox.", "beta.", "demo.", "qa.", "uat.", "preview."
 )
 DISQUALIFY_MARKERS = (
-    "domain is for sale", "parked free", "hugedomains", "godaddy",
-    "namecheap parking", "coming soon", "under construction",
-    "powered by shopify", "myshopify.com", "account suspended",
-    "aspendental.com", "cloudflare.com", "github.com", "gitlab.com",
-    "stripe.com", "fastly.com", "google.com", "microsoft.com",
-    "amazon.com", "apple.com", "meta.com", "shopify.com",
-    "sentinel-node-", "edge-gateway-", "vault-mesh-",
-    "cloudflaressl.com", "denver.com", "colorado.com", "forbes.com", "baltimoresun.com", "sltrib.com", "hellomagazine.com", "b2bnn.com", "thisoldhouse.com", "journalstar.com", "collegefootballnetwork.com", "nytimes.com", "wsj.com", "washingtonpost.com", "cnn.com", "reuters.com", "bloomberg.com", "techcrunch.com", "theverge.com", "wired.com", "businessinsider.com"
+    "domain is for sale", "parked free", "hugedomains", "godaddy", "namecheap parking", "coming soon",
+    "under construction", "powered by shopify", "myshopify.com", "account suspended", "aspendental.com", "cloudflare.com",
+    "github.com", "gitlab.com", "stripe.com", "fastly.com", "google.com", "microsoft.com",
+    "amazon.com", "apple.com", "meta.com", "shopify.com", "sentinel-node-", "edge-gateway-",
+    "vault-mesh-", "cloudflaressl.com", "denver.com", "colorado.com", "forbes.com", "baltimoresun.com",
+    "sltrib.com", "hellomagazine.com", "b2bnn.com", "thisoldhouse.com", "journalstar.com", "collegefootballnetwork.com",
+    "nytimes.com", "wsj.com", "washingtonpost.com", "cnn.com", "reuters.com", "bloomberg.com",
+    "techcrunch.com", "theverge.com", "wired.com", "businessinsider.com", "abc15.com", "ameritas.com",
+    "assetliving.com", "aurorasolar.com", "banfield.com", "bestlawyers.com", "bitwarden.com", "boulderchamber.com",
+    "capitalbankmd.com", "care.com", "ceoworld.biz", "companydata.com", "cpadirectory.com", "dailykos.com",
+    "downeybrand.com", "echo.com", "freemanspogli.com", "future.loans", "hauteliving.com", "homeriver.com",
+    "huffpost.com", "ipropertymanagement.com", "labusinessjournal.com", "ledcor.com", "legalzoom.com", "mcdonaldhopkins.com",
+    "mclaneco.com", "medvet.com", "newsweek.com", "nypost.com", "oldrepublictitle.com", "palmetto.com",
+    "pets.care", "pitchbook.com", "runpod.io", "rxo.com", "saundersinc.com", "stewart.com",
+    "swinerton.com", "theorg.com", "transwestern.com", "upcounsel.com", "verily.com", "wealthofgeeks.com",
+    "wellnessliving.com", "wyff4.com", "zoominfo.com",
 )
 
 
