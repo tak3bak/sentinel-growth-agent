@@ -13,7 +13,7 @@ if os.path.exists(env_path):
             if not _line or _line.startswith("#") or "=" not in _line:
                 continue
             _k, _v = _line.split("=", 1)
-            os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
+            os.environ[_k.strip()] = _v.strip().strip('"').strip("'"))
 scraper_path = os.path.join(base_dir, "auto_scraper.py")
 triage_path = os.path.join(base_dir, "triage_scorer.py")
 orchestrator_path = os.path.join(base_dir, "pipeline_orchestrator.py")
