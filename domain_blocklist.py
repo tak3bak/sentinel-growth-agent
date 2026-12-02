@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from sentinel_core.db import connect_db
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,7 +67,7 @@ class DomainBlocklist:
     def _connect(self) -> sqlite3.Connection:
         assert self.db_path is not None
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self.db_path), timeout=10.0)
+        conn = connect_db(str(self.db_path))
         conn.execute("PRAGMA journal_mode=WAL;")
         return conn
 

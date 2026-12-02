@@ -96,9 +96,10 @@ else:
 "
 
 echo -e "\n${BLUE}[*] 3. Target Batch Status in leads.db...${NC}"
-python3 -c "
-import sqlite3
-conn = sqlite3.connect('leads.db')
+PYTHONPATH=. python3 -c "
+from sentinel_core.config import DB_PATH
+from sentinel_core.db import connect_db
+conn = connect_db(DB_PATH)
 c = conn.cursor()
 queued = c.execute(\"SELECT COUNT(*) FROM leads WHERE status = 'QUEUED' OR status = 'PENDING';\").fetchone()[0]
 monetized = c.execute(\"SELECT COUNT(*) FROM leads WHERE status = 'MONETIZED_OUTREACH';\").fetchone()[0]
