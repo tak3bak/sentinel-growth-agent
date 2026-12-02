@@ -2,7 +2,6 @@
 import os
 from collections import Counter
 from datetime import datetime, timezone
-from pathlib import Path
 from sentinel_core.brevo import fetch_brevo_events, send_brevo_email
 from sentinel_core.config import BASE_DIR, DB_PATH, load_env
 from sentinel_core.db import connect_db

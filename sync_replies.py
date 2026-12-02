@@ -1,6 +1,6 @@
 from sentinel_core.db import connect_db
 #!/usr/bin/env python3
-import email, imaplib, json, os, re, sqlite3, urllib.request
+import email, imaplib, json, os, re, urllib.request
 from datetime import datetime, timedelta, timezone
 from email.header import decode_header
 from email.utils import parseaddr

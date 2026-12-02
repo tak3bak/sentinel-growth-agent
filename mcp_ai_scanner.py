@@ -13,7 +13,6 @@ import asyncio
 import hashlib
 import json
 import re
-import sqlite3
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable

@@ -4,7 +4,7 @@ import re
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 from sentinel_core.brevo import (
     check_daily_quota as _core_check_daily_quota,
     render_clean_html,

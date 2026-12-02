@@ -3,17 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
 import sqlite3
-import subprocess
 from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 
 from domain_blocklist import DomainBlocklist
-from sentinel_core.db import connect_db, get_table_columns
-from sentinel_core.perimeter import check_perimeter_posture, query_txt_records as _query_txt_records
+from sentinel_core.db import connect_db
+from sentinel_core.perimeter import check_perimeter_posture
 from mcp_ai_scanner import (
     AsyncMcpAiScanner,
     DomainAuditResult,

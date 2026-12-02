@@ -1,5 +1,5 @@
 from __future__ import annotations
-import os, re, sqlite3, time
+import os, re, time
 from .db import connect_db
 from pathlib import Path
 from domain_blocklist import DomainBlocklist

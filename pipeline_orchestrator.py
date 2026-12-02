@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 import asyncio
-import html as html_lib
 import json
 import os
 import re
-import sqlite3
 import sys
 import urllib.error
 import urllib.request
