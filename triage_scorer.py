@@ -174,7 +174,7 @@ def run_backfill_and_triage() -> None:
         for r in rows:
             row_dict = dict(r)
             cur_status = (row_dict.get("status") or "").strip().upper()
-            if cur_status in skip_statuses:
+            if cur_status in skip_statuses or int(row_dict.get("sequence_step") or 0) >= 1:
                 counts["SKIPPED_ACTIVE"] += 1
                 continue
 
