@@ -140,6 +140,8 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
     # Guarantee EMERGENCY_1499 leads always pass the QUEUED threshold (>= 60)
     if tier == "EMERGENCY_1499":
         score = max(score, 85)
+    elif is_ai_mode and tier == "CORE":
+        score = max(score, 62)
 
     status = "QUEUED" if score >= 60 else "LOW_PRIORITY"
     return score, status, tier, None
