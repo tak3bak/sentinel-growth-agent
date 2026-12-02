@@ -1,3 +1,4 @@
+from sentinel_core.db import connect_db
 #!/usr/bin/env python3
 import email, imaplib, json, os, re, sqlite3, urllib.request
 from datetime import datetime, timedelta, timezone

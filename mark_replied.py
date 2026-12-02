@@ -10,12 +10,14 @@ if len(sys.argv) < 2:
 
 target = sys.argv[1].strip().lower()
 conn = connect_db(DB_PATH)
-now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-cur = conn.execute(
-    "UPDATE leads SET status='REPLIED', replied_at=?, last_contacted_at=?, updated_at=? "
-    "WHERE lower(contact_email)=? OR lower(domain)=? AND status NOT IN ('REPLIED','CONVERTED');",
-    (now, now, now, target, target),
-)
-conn.commit()
-print(f"Marked {cur.rowcount} lead(s) as REPLIED for {target}")
-conn.close()
+try:
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    cur = conn.execute(
+        "UPDATE leads SET status='REPLIED', replied_at=?, last_contacted_at=?, updated_at=? "
+        "WHERE (lower(contact_email)=? OR lower(domain)=?) AND status NOT IN ('REPLIED','CONVERTED');",
+        (now, now, now, target, target),
+    )
+    conn.commit()
+    print(f"Marked {cur.rowcount} lead(s) as REPLIED for {target}")
+finally:
+    conn.close()
