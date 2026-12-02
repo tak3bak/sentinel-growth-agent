@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-import re
 import asyncio
+import html as html_lib
 import json
 import os
+import re
 import sqlite3
 import sys
 import urllib.error
 import urllib.request
 
 from domain_blocklist import DomainBlocklist
+from mcp_ai_scanner import ensure_ai_posture_schema
 
 BLOCKLIST = DomainBlocklist.from_json_file(
     "config/blocklist.json", db_path="data/scraper_cooldowns.sqlite"
@@ -43,6 +45,7 @@ def stage_ingestion(conn):
     c.execute(
         "CREATE TABLE IF NOT EXISTS leads (id INTEGER PRIMARY KEY AUTOINCREMENT, domain TEXT UNIQUE);"
     )
+    ensure_ai_posture_schema(conn)
     c.execute("PRAGMA table_info(leads);")
     existing_cols = {row[1] for row in c.fetchall()}
     cols = {
@@ -52,6 +55,7 @@ def stage_ingestion(conn):
         "contact_email": "TEXT",
         "status": "TEXT DEFAULT 'QUEUED'",
         "recon_summary": "TEXT",
+        "ai_hook": "TEXT DEFAULT ''",
         "created_at": "TEXT",
         "updated_at": "TEXT",
         "dispatched_at": "TEXT",
@@ -89,23 +93,76 @@ def audit_target(domain):
     return "\n".join([f" - {f}" for f in findings])
 
 
-def _run_ai_posture_batch(domains):
+def _run_ai_posture_batch(domains, db_path=DB_PATH):
     if not domains:
-        return
+        return {}
     try:
         from ai_posture_outreach import run_batch
 
-        asyncio.run(run_batch(db_path=DB_PATH, explicit_domains=domains, limit=len(domains)))
+        payloads = asyncio.run(run_batch(db_path=db_path, explicit_domains=domains, limit=len(domains)))
+        by_domain = {}
+        for p in payloads:
+            params = p.get("params") or {}
+            dom = (params.get("DOMAIN") or "").strip().lower()
+            if dom:
+                by_domain[dom] = p
+        return by_domain
     except Exception as exc:
         print(f"  [!] AI/MCP posture batch skipped: {exc}")
+        return {}
 
+
+def _sync_audit_findings_to_leads(conn, domains):
+    if not domains:
+        return
+    ensure_ai_posture_schema(conn)
+    c = conn.cursor()
+    lead_cols = {r[1] for r in c.execute("PRAGMA table_info(leads);").fetchall()}
+    for dom in domains:
+        row = c.execute(
+            """
+            SELECT outreach_bullets_json, schema_drift_score, auth_scoping_flags, sandbox_exposure_flags
+            FROM ai_posture_audits
+            WHERE domain = ?;
+            """,
+            (dom.lower(),),
+        ).fetchone()
+        if not row:
+            continue
+        bullets = json.loads(row[0] or "[]")
+        if not bullets:
+            continue
+        formatted = "\n".join([f" - {b}" for b in bullets[:4]])
+        if "ai_hook" in lead_cols:
+            c.execute(
+                """
+                UPDATE leads
+                SET recon_summary = ?,
+                    ai_hook = ?,
+                    updated_at = datetime('now')
+                WHERE domain = ?;
+                """,
+                (formatted, bullets[0], dom),
+            )
+        else:
+            c.execute(
+                """
+                UPDATE leads
+                SET recon_summary = ?,
+                    updated_at = datetime('now')
+                WHERE domain = ?;
+                """,
+                (formatted, dom),
+            )
+    conn.commit()
 
 
 def _lead_cols(conn):
     return {r[1] for r in conn.execute("PRAGMA table_info(leads);").fetchall()}
 
-def stage_recon(conn):
-    print("\n[Stage 2/4] [Recon Engine] Executing passive perimeter triage...")
+
+def stage_recon(conn, db_path=DB_PATH):
+    print("\n[Stage 2/4] [Recon Engine] Executing passive perimeter & MCP posture triage...")
     c = conn.cursor()
     cols = _lead_cols(conn)
     order_clause = "ORDER BY COALESCE(lead_score, 0) DESC LIMIT 15" if "lead_score" in cols else ""
@@ -149,7 +206,8 @@ def stage_recon(conn):
 
     conn.commit()
     if audited:
-        _run_ai_posture_batch(audited)
+        _run_ai_posture_batch(audited, db_path=db_path)
+        _sync_audit_findings_to_leads(conn, audited)
 
     ready = c.execute("SELECT COUNT(*) FROM leads WHERE status = 'MONETIZED_OUTREACH';").fetchone()[0]
     print(f"  [+] Stage 2 Check: {ready} leads triaged and promoted to outreach gate.")
@@ -159,7 +217,11 @@ def stage_recon(conn):
 def resolve_checkout_link(customer_email, domain="", tier="CORE"):
     tier_norm = (tier or "CORE").strip().upper()
     plan_slug = "emergency_dispatch" if tier_norm == "EMERGENCY_1499" else "sentinel_core"
-    default_link = f"https://nomadik.site/audit?domain={domain}&tier={tier_norm.lower()}" if domain else "https://nomadik.site/teardown"
+    default_link = (
+        f"https://nomadik.site/audit?domain={domain}&tier={tier_norm.lower()}"
+        if domain
+        else "https://nomadik.site/teardown"
+    )
     try:
         req = urllib.request.Request(
             "http://127.0.0.1:8001/api/v1/billing/checkout-session",
@@ -172,8 +234,7 @@ def resolve_checkout_link(customer_email, domain="", tier="CORE"):
         return default_link
 
 
-
-def check_daily_quota(db_path="leads.db", daily_cap=280):
+def check_daily_quota(db_path=DB_PATH, daily_cap=280):
     c = sqlite3.connect(db_path, timeout=30.0)
     c.execute("PRAGMA busy_timeout=30000;")
     used = c.execute(
@@ -183,13 +244,47 @@ def check_daily_quota(db_path="leads.db", daily_cap=280):
     return used, used < daily_cap
 
 
-def stage_dispatch(conn, api_key, live_send=False):
-    daily_cap = int(os.getenv('COLD_DAILY_CAP', '5'))
+def _lookup_audit_params(conn, domain, company, contact, recon):
+    from ai_posture_outreach import format_mcp_outreach_context
+
+    ensure_ai_posture_schema(conn)
+    row = conn.execute(
+        """
+        SELECT outreach_bullets_json, schema_drift_score, auth_scoping_flags, sandbox_exposure_flags
+        FROM ai_posture_audits
+        WHERE domain = ?;
+        """,
+        (domain.lower(),),
+    ).fetchone()
+    bullets = json.loads(row[0] or "[]") if row else [line.lstrip(" -") for line in (recon or "").splitlines() if line.strip()]
+    ctx = format_mcp_outreach_context(None, bullets)
+    if row:
+        ctx["SCHEMA_DRIFT_SCORE"] = int(row[1] or 0)
+        auth_f = json.loads(row[2] or "[]")
+        sbox_f = json.loads(row[3] or "[]")
+        merged_f = list(dict.fromkeys(sbox_f + auth_f))
+        if merged_f:
+            ctx["MCP_FLAGS"] = ", ".join(merged_f)
+    first_name = contact.split()[0] if contact and contact.strip() else "there"
+    return {
+        "DOMAIN": domain,
+        "COMPANY": company or domain,
+        "FIRST_NAME": first_name,
+        "FINDINGS_LIST": recon or "",
+        **ctx,
+    }
+
+
+def stage_dispatch(conn, api_key, live_send=False, db_path=DB_PATH):
+    daily_cap = int(os.getenv("COLD_DAILY_CAP", "5"))
     used = 0
     if live_send:
-        used, allowed = check_daily_quota('leads.db', daily_cap)
+        used, allowed = check_daily_quota(db_path, daily_cap)
         if not allowed:
-            print(f'[Stage 4/4] [!] Cold outreach cap reached ({used}/{daily_cap} in 24h); reserving remaining Brevo quota for follow-ups & replies.')
+            print(
+                f"[Stage 4/4] [!] Cold outreach cap reached ({used}/{daily_cap} in 24h); "
+                "reserving remaining Brevo quota for follow-ups & replies."
+            )
             return 0
     print("\n[Stage 3/4] [Outreach Dispatch] Executing email dispatch pipeline...")
     c = conn.cursor()
@@ -197,7 +292,8 @@ def stage_dispatch(conn, api_key, live_send=False):
     tier_expr = "COALESCE(NULLIF(TRIM(recommended_tier), ''), 'CORE')" if "recommended_tier" in cols else "'CORE'"
     order_clause = (
         f"ORDER BY CASE WHEN UPPER({tier_expr}) = 'EMERGENCY_1499' THEN 0 ELSE 1 END, COALESCE(lead_score, 0) DESC"
-        if "lead_score" in cols else ""
+        if "lead_score" in cols
+        else ""
     )
     leads = c.execute(
         f"SELECT domain, company_name, contact_name, COALESCE(NULLIF(TRIM(contact_email), ''), NULLIF(TRIM(email), '')), recon_summary, {tier_expr} FROM leads WHERE status = 'MONETIZED_OUTREACH' {order_clause};"
@@ -205,7 +301,7 @@ def stage_dispatch(conn, api_key, live_send=False):
 
     if not leads:
         print("  [*] Outreach gate empty. Nothing to dispatch.")
-        return
+        return 0
 
     can_send = bool(api_key) and live_send
     print(f"  [*] Egress Mode: {'LIVE' if can_send else 'DRY-RUN'}")
@@ -216,30 +312,35 @@ def stage_dispatch(conn, api_key, live_send=False):
             print(f"  [*] Reached COLD_DAILY_CAP ({daily_cap}/24h) mid-batch; halting cold dispatch.")
             break
         if not email or "@" not in email or "." not in email.split("@", 1)[-1]:
-            c.execute("UPDATE leads SET status = 'SKIPPED_INVALID_EMAIL', updated_at = datetime('now') WHERE domain = ?;", (domain,))
+            c.execute(
+                "UPDATE leads SET status = 'SKIPPED_INVALID_EMAIL', updated_at = datetime('now') WHERE domain = ?;",
+                (domain,),
+            )
             conn.commit()
             print(f"  [!] Dispatch skipped for invalid recipient email ({email!r}): {domain}")
             continue
         if BLOCKLIST.is_blocked(domain) or (email and BLOCKLIST.is_blocked(email)):
             print(f"  [!] Dispatch skipped for blocklisted domain: {domain}")
             continue
+
+        brevo_params = _lookup_audit_params(conn, domain, company, contact, recon)
         checkout_url = resolve_checkout_link(email, domain=domain, tier=rec_tier)
         salutation = f"Hi {contact.split()[0]}," if contact and contact.strip() else "Hello,"
         if (rec_tier or "").upper() == "EMERGENCY_1499":
-            subject_line = f"Urgent: Public perimeter exposure detected on {domain}"
+            subject_line = f"Urgent: Public perimeter & AI posture exposure detected on {domain}"
             hook_line = (
                 f"During a passive external posture check of {domain}, our automated sensors flagged "
-                f"an active perimeter exposure that leaves internal endpoints or credentials reachable."
+                f"an active exposure ({brevo_params['MCP_RISK_CATEGORY']}) that leaves internal endpoints or credentials reachable."
             )
             cta_label = "4-Hour Rapid Remediation & Containment"
         else:
-            subject_line = f"{domain}: Domain email spoofing & perimeter gap detected"
+            subject_line = f"{domain}: {brevo_params['MCP_RISK_CATEGORY']} & perimeter gap detected"
             hook_line = (
-                f"During a passive DNS and perimeter check of {domain}, we detected missing email/domain "
-                f"authentication controls (DMARC/SPF/headers) that allow attackers to spoof {domain} and "
-                f"push legitimate client invoices or quotes into spam folders."
+                f"During a passive DNS, perimeter, and AI/MCP posture check of {domain}, we detected "
+                f"configuration gaps ({brevo_params['MCP_RISK_CATEGORY']}) that expose {domain} to spoofing "
+                f"or unauthenticated tool/API interaction."
             )
-            cta_label = "Automated Perimeter Monitoring & Fix Guide"
+            cta_label = "Automated Perimeter & MCP Posture Fix Guide"
 
         body = (
             f"{salutation}\n\n"
@@ -251,7 +352,7 @@ def stage_dispatch(conn, api_key, live_send=False):
             f"Principal Security Architect | Nomadik Security Operations (nomadik.site)"
         )
         if not can_send:
-            print(f"  [DRY-RUN] [{rec_tier}] {email} -> {domain} ({checkout_url})")
+            print(f"  [DRY-RUN] [{rec_tier}] [{brevo_params['MCP_RISK_CATEGORY']}] {email} -> {domain} ({checkout_url})")
             count += 1
         else:
             payload = {
@@ -260,7 +361,8 @@ def stage_dispatch(conn, api_key, live_send=False):
                 "subject": subject_line,
                 "textContent": body,
                 "htmlContent": render_clean_html(body),
-                "tags": ["sentinel-perimeter", f"target:{domain}"],
+                "params": brevo_params,
+                "tags": ["sentinel-perimeter", "sentinel-mcp-posture", f"target:{domain}"],
             }
             req = urllib.request.Request(
                 "https://api.brevo.com/v3/smtp/email",
@@ -285,21 +387,26 @@ def stage_dispatch(conn, api_key, live_send=False):
                 print(f"  [-] Failed {email}: HTTP {e.code} - {e.read().decode()}")
 
     print(f"\n[Stage 4/4] Processed: {count} | Mode: {'LIVE' if can_send else 'DRY-RUN'}")
+    return count
 
-
-import html as html_lib
 
 def render_clean_html(text_body: str) -> str:
     escaped = html_lib.escape(text_body)
     linked = re.sub(r"(https?://[^\s<]+)", r'<a href="\1">\1</a>', escaped)
     paras = [f"<p>{b.strip().replace(chr(10), '<br>')}</p>" for b in linked.split("\n\n") if b.strip()]
-    return '<html><body style="font-family:sans-serif;font-size:14px;line-height:1.5;color:#111;">' + "".join(paras) + "</body></html>"
+    return (
+        '<html><body style="font-family:sans-serif;font-size:14px;line-height:1.5;color:#111;">'
+        + "".join(paras)
+        + "</body></html>"
+    )
 
 
 def main():
     live_send = "--send" in sys.argv[1:]
     api_key = load_credentials()
-    conn = sqlite3.connect(DB_PATH, timeout=30.0); conn.execute('PRAGMA journal_mode=WAL;'); conn.execute('PRAGMA busy_timeout=30000;')
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=30000;")
     try:
         stage_ingestion(conn)
         stage_recon(conn)

@@ -3,7 +3,8 @@
 mcp_ai_scanner.py
 Async exposure scanner for sentinel-growth-agent.
 Detects exposed MCP (Model Context Protocol) servers, AI manifests,
-unauthenticated OpenAPI/Swagger specs, and permissive CORS misconfigurations.
+unauthenticated OpenAPI/Swagger specs, permissive CORS misconfigurations,
+and granular MCP posture risks (schema drift, auth scoping, sandbox exposure).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from urllib.parse import urlparse
 import httpx
 
 from domain_blocklist import DomainBlocklist
+from mcp_posture import McpPostureBundle, run_mcp_posture_checks
 
 BLOCKLIST = DomainBlocklist.from_json_file(
     "config/blocklist.json", db_path="data/scraper_cooldowns.sqlite"
@@ -74,6 +76,11 @@ class DomainAuditResult:
     reachable_hosts: list[str] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     error: str | None = None
+    schema_drift_score: int = 0
+    schema_hash: str = ""
+    auth_scoping_flags: list[str] = field(default_factory=list)
+    sandbox_exposure_flags: list[str] = field(default_factory=list)
+    schema_drift_flags: list[str] = field(default_factory=list)
 
     @property
     def has_findings(self) -> bool:
@@ -86,6 +93,15 @@ class DomainAuditResult:
         rank = {"high": 0, "medium": 1, "low": 2}
         ordered = sorted(self.findings, key=lambda f: rank.get(f.severity, 9))
         return [f"[{f.severity.upper()}] {f.summary} ({f.url})" for f in ordered[:limit]]
+
+    def mcp_posture_summary(self) -> dict[str, Any]:
+        return {
+            "schema_drift_score": self.schema_drift_score,
+            "schema_hash": self.schema_hash,
+            "schema_drift_flags": self.schema_drift_flags,
+            "auth_scoping_flags": self.auth_scoping_flags,
+            "sandbox_exposure_flags": self.sandbox_exposure_flags,
+        }
 
 
 def normalize_domain(raw: str) -> str:
@@ -164,6 +180,55 @@ def _is_valid_mcp_or_ai(
     return False, "low", ""
 
 
+def _bundle_to_findings(url: str, bundle: McpPostureBundle) -> list[Finding]:
+    out: list[Finding] = []
+
+    if bundle.schema_drift.summaries:
+        sev = "high" if bundle.schema_drift.score >= 45 else "medium"
+        for summary in bundle.schema_drift.summaries:
+            out.append(
+                Finding(
+                    category="mcp_schema_drift",
+                    severity=sev,
+                    url=url,
+                    summary=summary,
+                    evidence={
+                        "schema_drift_score": bundle.schema_drift.score,
+                        "schema_hash": bundle.schema_drift.schema_hash,
+                        "flags": bundle.schema_drift.flags,
+                    },
+                )
+            )
+
+    if bundle.auth_scoping.summaries:
+        sev = bundle.auth_scoping.highest_severity or "medium"
+        for summary in bundle.auth_scoping.summaries:
+            out.append(
+                Finding(
+                    category="mcp_auth_scoping",
+                    severity=sev,
+                    url=url,
+                    summary=summary,
+                    evidence={"flags": bundle.auth_scoping.flags},
+                )
+            )
+
+    if bundle.sandbox_exposure.summaries:
+        sev = bundle.sandbox_exposure.highest_severity or "high"
+        for summary in bundle.sandbox_exposure.summaries:
+            out.append(
+                Finding(
+                    category="mcp_sandbox_exposure",
+                    severity=sev,
+                    url=url,
+                    summary=summary,
+                    evidence={"flags": bundle.sandbox_exposure.flags},
+                )
+            )
+
+    return out
+
+
 def _evaluate_cors(headers: httpx.Headers, url: str) -> Finding | None:
     acao = headers.get("access-control-allow-origin", "").strip()
     acac = headers.get("access-control-allow-credentials", "").strip().lower()
@@ -228,10 +293,10 @@ def _evaluate_cors(headers: httpx.Headers, url: str) -> Finding | None:
 
 
 def _dedupe_host_findings(host: str, findings: list[Finding]) -> list[Finding]:
-    """Collapse repeated wildcard-CORS (*) low findings and duplicate (category, url) entries."""
+    """Collapse repeated wildcard-CORS (*) low findings and duplicate (category, url, summary) entries."""
     deduped: list[Finding] = []
     wildcard_urls: list[str] = []
-    seen_pairs: set[tuple[str, str]] = set()
+    seen_keys: set[tuple[str, str, str]] = set()
     rank = {"high": 0, "medium": 1, "low": 2}
 
     ordered = sorted(findings, key=lambda f: rank.get(f.severity, 9))
@@ -246,10 +311,10 @@ def _dedupe_host_findings(host: str, findings: list[Finding]) -> list[Finding]:
                 wildcard_urls.append(f.url)
             continue
 
-        key = (f.category, f.url)
-        if key in seen_pairs:
+        key = (f.category, f.url, f.summary)
+        if key in seen_keys:
             continue
-        seen_pairs.add(key)
+        seen_keys.add(key)
         deduped.append(f)
 
     if wildcard_urls:
@@ -273,6 +338,49 @@ def _dedupe_host_findings(host: str, findings: list[Finding]) -> list[Finding]:
     return deduped
 
 
+def ensure_ai_posture_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ai_posture_audits (
+            domain TEXT PRIMARY KEY,
+            scanned_at TEXT NOT NULL,
+            finding_count INTEGER NOT NULL,
+            highest_severity TEXT,
+            outreach_bullets_json TEXT NOT NULL,
+            raw_result_json TEXT NOT NULL
+        )
+        """
+    )
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(ai_posture_audits)").fetchall()}
+    migrations = {
+        "schema_drift_score": "INTEGER DEFAULT 0",
+        "schema_hash": "TEXT DEFAULT ''",
+        "auth_scoping_flags": "TEXT DEFAULT '[]'",
+        "sandbox_exposure_flags": "TEXT DEFAULT '[]'",
+        "mcp_findings_json": "TEXT DEFAULT '{}'",
+    }
+    for col_name, col_def in migrations.items():
+        if col_name not in existing:
+            conn.execute(f"ALTER TABLE ai_posture_audits ADD COLUMN {col_name} {col_def}")
+
+
+def _load_previous_schema_hashes(db_path: str | None) -> dict[str, str]:
+    if not db_path:
+        return {}
+    try:
+        conn = sqlite3.connect(db_path)
+        try:
+            ensure_ai_posture_schema(conn)
+            rows = conn.execute(
+                "SELECT domain, schema_hash FROM ai_posture_audits WHERE schema_hash IS NOT NULL AND schema_hash != ''"
+            ).fetchall()
+            return {normalize_domain(str(r[0])): str(r[1]) for r in rows if r[0] and r[1]}
+        finally:
+            conn.close()
+    except Exception:
+        return {}
+
+
 class AsyncMcpAiScanner:
     def __init__(
         self,
@@ -280,11 +388,14 @@ class AsyncMcpAiScanner:
         timeout: float = 8.0,
         check_subdomains: bool = True,
         probe_mcp_rpc: bool = True,
+        db_path: str | None = None,
     ) -> None:
         self.semaphore = asyncio.Semaphore(concurrency)
         self.timeout = timeout
         self.check_subdomains = check_subdomains
         self.probe_mcp_rpc = probe_mcp_rpc
+        self.db_path = db_path
+        self._previous_hashes: dict[str, str] = _load_previous_schema_hashes(db_path)
 
     async def _soft_404_signature(self, client: httpx.AsyncClient, base_url: str) -> str | None:
         canary = f"{base_url}/__nomadik_nonexistent_probe_9f8e7d__"
@@ -300,9 +411,15 @@ class AsyncMcpAiScanner:
             return None
         return None
 
-    async def _probe_mcp_initialize(self, client: httpx.AsyncClient, url: str) -> Finding | None:
+    async def _probe_mcp_initialize(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        path: str,
+        previous_schema_hash: str | None = None,
+    ) -> tuple[list[Finding], McpPostureBundle | None]:
         if BLOCKLIST.check(url).blocked:
-            return None
+            return [], None
         rpc_payload = {
             "jsonrpc": "2.0",
             "id": 1,
@@ -321,10 +438,10 @@ class AsyncMcpAiScanner:
         try:
             resp = await client.post(url, json=rpc_payload, headers=headers)
         except httpx.HTTPError:
-            return None
+            return [], None
 
         if resp.status_code not in (200, 202):
-            return None
+            return [], None
 
         session_id = resp.headers.get("mcp-session-id", "").strip()
         text = resp.text
@@ -340,30 +457,48 @@ class AsyncMcpAiScanner:
             server_name = server_info.get("name", "unknown-mcp-server")
             proto = result.get("protocolVersion", "unknown")
             session_note = ", session issued" if session_id else ""
-            return Finding(
-                category="mcp_exposure",
-                severity="high",
-                url=url,
-                summary=f"Unauthenticated MCP server responded to JSON-RPC initialize ({server_name}, protocol {proto}{session_note})",
-                evidence={
-                    "server_info": server_info,
-                    "capabilities": result.get("capabilities", {}),
-                    "session_issued": bool(session_id),
-                },
+            out: list[Finding] = [
+                Finding(
+                    category="mcp_exposure",
+                    severity="high",
+                    url=url,
+                    summary=f"Unauthenticated MCP server responded to JSON-RPC initialize ({server_name}, protocol {proto}{session_note})",
+                    evidence={
+                        "server_info": server_info,
+                        "capabilities": result.get("capabilities", {}),
+                        "session_issued": bool(session_id),
+                    },
+                )
+            ]
+            bundle = run_mcp_posture_checks(
+                path=path,
+                status_code=resp.status_code,
+                headers=dict(resp.headers),
+                payload=parsed,
+                raw_text=text,
+                previous_schema_hash=previous_schema_hash,
             )
-        return None
+            out.extend(_bundle_to_findings(url, bundle))
+            return out, bundle
+        return [], None
 
-    async def _scan_host(self, client: httpx.AsyncClient, host: str) -> tuple[bool, list[Finding]]:
+    async def _scan_host(
+        self,
+        client: httpx.AsyncClient,
+        host: str,
+        previous_schema_hash: str | None = None,
+    ) -> tuple[bool, list[Finding], list[McpPostureBundle]]:
         if BLOCKLIST.check(host).blocked:
-            return False, []
+            return False, [], []
         base_url = f"https://{host}"
         findings: list[Finding] = []
+        bundles: list[McpPostureBundle] = []
         seen_cors_urls: set[str] = set()
 
         try:
             root_resp = await client.get(base_url, headers={"Origin": UNTRUSTED_ORIGIN})
         except httpx.HTTPError:
-            return False, []
+            return False, [], []
 
         root_cors = _evaluate_cors(root_resp.headers, base_url)
         if root_cors:
@@ -431,14 +566,31 @@ class AsyncMcpAiScanner:
                             evidence={"status_code": resp.status_code, "content_type": ct},
                         )
                     )
+                    bundle = run_mcp_posture_checks(
+                        path=path,
+                        status_code=resp.status_code,
+                        headers=dict(resp.headers),
+                        payload=parsed_json,
+                        raw_text=raw_text,
+                        previous_schema_hash=previous_schema_hash,
+                    )
+                    bundles.append(bundle)
+                    findings.extend(_bundle_to_findings(target_url, bundle))
 
         if self.probe_mcp_rpc:
             for mcp_path in ("/mcp", "/api/mcp"):
-                rpc_finding = await self._probe_mcp_initialize(client, f"{base_url}{mcp_path}")
-                if rpc_finding:
-                    findings.append(rpc_finding)
+                rpc_findings, rpc_bundle = await self._probe_mcp_initialize(
+                    client,
+                    f"{base_url}{mcp_path}",
+                    mcp_path,
+                    previous_schema_hash=previous_schema_hash,
+                )
+                if rpc_findings:
+                    findings.extend(rpc_findings)
+                if rpc_bundle is not None:
+                    bundles.append(rpc_bundle)
 
-        return True, _dedupe_host_findings(host, findings)
+        return True, _dedupe_host_findings(host, findings), bundles
 
     async def scan_domain(self, raw_domain: str, client: httpx.AsyncClient) -> DomainAuditResult:
         domain = normalize_domain(raw_domain)
@@ -453,28 +605,48 @@ class AsyncMcpAiScanner:
                 error=f"blocklisted:{decision.reason or 'blocked'}",
             )
 
+        prev_hash = self._previous_hashes.get(domain)
         prefixes = SUBDOMAIN_PREFIXES if self.check_subdomains else ("",)
         hosts = [f"{prefix}{domain}" for prefix in prefixes]
 
         async with self.semaphore:
-            host_tasks = [self._scan_host(client, host) for host in hosts]
+            host_tasks = [self._scan_host(client, host, previous_schema_hash=prev_hash) for host in hosts]
             results = await asyncio.gather(*host_tasks, return_exceptions=True)
 
         reachable: list[str] = []
         merged_findings: list[Finding] = []
+        max_drift_score = 0
+        latest_schema_hash = ""
+        drift_flags: list[str] = []
+        auth_flags: list[str] = []
+        sandbox_flags: list[str] = []
+
         for host, res in zip(hosts, results):
             if isinstance(res, Exception):
                 continue
-            ok, host_findings = res
+            ok, host_findings, host_bundles = res
             if ok:
                 reachable.append(host)
                 merged_findings.extend(host_findings)
+                for b in host_bundles:
+                    if b.schema_drift.score > max_drift_score:
+                        max_drift_score = b.schema_drift.score
+                    if b.schema_drift.schema_hash:
+                        latest_schema_hash = b.schema_drift.schema_hash
+                    drift_flags.extend(b.schema_drift.flags)
+                    auth_flags.extend(b.auth_scoping.flags)
+                    sandbox_flags.extend(b.sandbox_exposure.flags)
 
         return DomainAuditResult(
             domain=domain,
             scanned_at=scanned_at,
             reachable_hosts=reachable,
             findings=merged_findings,
+            schema_drift_score=max_drift_score,
+            schema_hash=latest_schema_hash,
+            schema_drift_flags=list(dict.fromkeys(drift_flags)),
+            auth_scoping_flags=list(dict.fromkeys(auth_flags)),
+            sandbox_exposure_flags=list(dict.fromkeys(sandbox_flags)),
         )
 
     async def scan_domains(self, domains: Iterable[str]) -> list[DomainAuditResult]:
@@ -496,18 +668,7 @@ class AsyncMcpAiScanner:
 def save_results_to_sqlite(db_path: str, results: list[DomainAuditResult]) -> None:
     conn = sqlite3.connect(db_path)
     try:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS ai_posture_audits (
-                domain TEXT PRIMARY KEY,
-                scanned_at TEXT NOT NULL,
-                finding_count INTEGER NOT NULL,
-                highest_severity TEXT,
-                outreach_bullets_json TEXT NOT NULL,
-                raw_result_json TEXT NOT NULL
-            )
-            """
-        )
+        ensure_ai_posture_schema(conn)
         rank = {"high": 0, "medium": 1, "low": 2}
         for res in results:
             highest = None
@@ -516,14 +677,31 @@ def save_results_to_sqlite(db_path: str, results: list[DomainAuditResult]) -> No
             conn.execute(
                 """
                 INSERT INTO ai_posture_audits
-                    (domain, scanned_at, finding_count, highest_severity, outreach_bullets_json, raw_result_json)
-                VALUES (?, ?, ?, ?, ?, ?)
+                    (
+                        domain,
+                        scanned_at,
+                        finding_count,
+                        highest_severity,
+                        outreach_bullets_json,
+                        raw_result_json,
+                        schema_drift_score,
+                        schema_hash,
+                        auth_scoping_flags,
+                        sandbox_exposure_flags,
+                        mcp_findings_json
+                    )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(domain) DO UPDATE SET
                     scanned_at=excluded.scanned_at,
                     finding_count=excluded.finding_count,
                     highest_severity=excluded.highest_severity,
                     outreach_bullets_json=excluded.outreach_bullets_json,
-                    raw_result_json=excluded.raw_result_json
+                    raw_result_json=excluded.raw_result_json,
+                    schema_drift_score=excluded.schema_drift_score,
+                    schema_hash=excluded.schema_hash,
+                    auth_scoping_flags=excluded.auth_scoping_flags,
+                    sandbox_exposure_flags=excluded.sandbox_exposure_flags,
+                    mcp_findings_json=excluded.mcp_findings_json
                 """,
                 (
                     res.domain,
@@ -532,6 +710,11 @@ def save_results_to_sqlite(db_path: str, results: list[DomainAuditResult]) -> No
                     highest,
                     json.dumps(res.outreach_bullets()),
                     res.to_json(),
+                    res.schema_drift_score,
+                    res.schema_hash,
+                    json.dumps(res.auth_scoping_flags),
+                    json.dumps(res.sandbox_exposure_flags),
+                    json.dumps(res.mcp_posture_summary()),
                 ),
             )
         conn.commit()

@@ -12,7 +12,13 @@ from typing import Any
 import httpx
 
 from domain_blocklist import DomainBlocklist
-from mcp_ai_scanner import AsyncMcpAiScanner, DomainAuditResult, normalize_domain, save_results_to_sqlite
+from mcp_ai_scanner import (
+    AsyncMcpAiScanner,
+    DomainAuditResult,
+    ensure_ai_posture_schema,
+    normalize_domain,
+    save_results_to_sqlite,
+)
 
 BLOCKLIST = DomainBlocklist.from_json_file(
     "config/blocklist.json", db_path="data/scraper_cooldowns.sqlite"
@@ -24,6 +30,7 @@ DNS_BRIEFING_URL = "https://nomadik.site/blog/api-dns-drift-exposure-monitoring"
 AI_MCP_KEYWORDS: tuple[str, ...] = (
     "mcp", "model context protocol", "ai ", "llm", "agent",
     "tool", "sse", "openapi", "swagger", "graphql", "cors",
+    "schema", "oauth", "sandbox", "stdio", "loopback",
 )
 SENDER_EMAIL = "outreach@nomadik.site"
 
@@ -61,18 +68,7 @@ def _is_commercial_lead(domain: str, email: str, status: str) -> bool:
 
 
 def _ensure_audits_table(conn: sqlite3.Connection) -> None:
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS ai_posture_audits (
-            domain TEXT PRIMARY KEY,
-            scanned_at TEXT NOT NULL,
-            finding_count INTEGER NOT NULL,
-            highest_severity TEXT,
-            outreach_bullets_json TEXT NOT NULL,
-            raw_result_json TEXT NOT NULL
-        )
-        """
-    )
+    ensure_ai_posture_schema(conn)
 
 
 def _query_txt_records(qname: str) -> list[str]:
@@ -301,6 +297,58 @@ def _extract_bullets(audit: Any) -> list[str]:
     return []
 
 
+def format_mcp_outreach_context(
+    audit: Any,
+    bullets: list[str],
+) -> dict[str, Any]:
+    """Derive Brevo template params for MCP posture findings (schema drift, auth scoping, sandbox exposure)."""
+    schema_drift_score = 0
+    schema_drift_flags: list[str] = []
+    auth_scoping_flags: list[str] = []
+    sandbox_exposure_flags: list[str] = []
+    mcp_summaries: list[str] = []
+
+    if audit is not None:
+        schema_drift_score = int(getattr(audit, "schema_drift_score", 0) or 0)
+        schema_drift_flags = list(getattr(audit, "schema_drift_flags", None) or [])
+        auth_scoping_flags = list(getattr(audit, "auth_scoping_flags", None) or [])
+        sandbox_exposure_flags = list(getattr(audit, "sandbox_exposure_flags", None) or [])
+        for f in getattr(audit, "findings", None) or []:
+            cat = f.get("category") if isinstance(f, dict) else getattr(f, "category", "")
+            summ = f.get("summary") if isinstance(f, dict) else getattr(f, "summary", "")
+            if cat in ("mcp_exposure", "mcp_schema_drift", "mcp_auth_scoping", "mcp_sandbox_exposure", "ai_manifest") and summ:
+                mcp_summaries.append(str(summ))
+
+    categories: list[str] = []
+    if sandbox_exposure_flags or any("sandbox" in b.lower() or "stdio" in b.lower() or "loopback" in b.lower() for b in bullets):
+        categories.append("Sandbox & Network Exposure")
+    if auth_scoping_flags or any("oauth" in b.lower() or "unauthenticated mcp" in b.lower() or "scope" in b.lower() for b in bullets):
+        categories.append("Authentication & Token Scoping")
+    if schema_drift_flags or schema_drift_score > 0 or any("schema" in b.lower() or "listchanged" in b.lower() for b in bullets):
+        categories.append("Tool Schema Drift")
+
+    if not categories:
+        joined = " ".join(b.lower() for b in bullets)
+        if any(kw in joined for kw in AI_MCP_KEYWORDS):
+            categories.append("AI / MCP Endpoint Exposure")
+        else:
+            categories.append("Perimeter & DNS Posture")
+
+    all_flags = list(dict.fromkeys(sandbox_exposure_flags + auth_scoping_flags + schema_drift_flags))
+    mcp_summary_text = (
+        "; ".join(mcp_summaries[:3])
+        if mcp_summaries
+        else (bullets[0] if bullets else "No active MCP posture issues detected.")
+    )
+
+    return {
+        "MCP_RISK_CATEGORY": " + ".join(categories),
+        "MCP_FINDING_SUMMARY": mcp_summary_text,
+        "SCHEMA_DRIFT_SCORE": schema_drift_score,
+        "MCP_FLAGS": ", ".join(all_flags) if all_flags else "none",
+    }
+
+
 def _select_briefing_url(bullets: list[str]) -> tuple[str, bool]:
     joined = " ".join(str(b).lower() for b in bullets)
     has_ai_mcp = any(kw in joined for kw in AI_MCP_KEYWORDS)
@@ -320,12 +368,16 @@ def build_brevo_payload(lead, audit=None, domain=None, combined_bullets=None):
     nl = chr(10)
     top_bullets = [str(b) for b in bullets[:4]]
     briefing_url, is_ai_mcp = _select_briefing_url(top_bullets)
+    mcp_ctx = format_mcp_outreach_context(audit, top_bullets)
     formatted_bullets = (nl + "- ").join([""] + top_bullets).strip()
     first_name = lead.get("first_name") or "there"
     company = lead.get("company") or target_domain
     if is_ai_mcp:
-        intro_line = f"Perimeter and AI/API posture review for {target_domain} ({company}) flagged:"
-        subject_line = f"{target_domain} - perimeter & AI/API posture findings"
+        intro_line = (
+            f"Perimeter and AI/MCP posture review ({mcp_ctx['MCP_RISK_CATEGORY']}) "
+            f"for {target_domain} ({company}) flagged:"
+        )
+        subject_line = f"{target_domain} - {mcp_ctx['MCP_RISK_CATEGORY']} findings"
     else:
         intro_line = f"External DNS and web-security posture review for {target_domain} ({company}) flagged:"
         subject_line = f"{target_domain} - DNS & web-header drift findings"
@@ -336,7 +388,7 @@ def build_brevo_payload(lead, audit=None, domain=None, combined_bullets=None):
         formatted_bullets,
         "",
         f"Engineering note: {briefing_url}",
-        f"72-Hour External Exposure & AI Posture Teardown ($299, 100% credited or refunded): https://nomadik.site/teardown",
+        "72-Hour External Exposure & AI Posture Teardown ($299, 100% credited or refunded): https://nomadik.site/teardown",
         "",
         "-- Kalen Vandenbos, Nomadik Security Operations",
     ])
@@ -351,6 +403,10 @@ def build_brevo_payload(lead, audit=None, domain=None, combined_bullets=None):
             "FINDINGS_LIST": formatted_bullets,
             "BRIEFING_URL": briefing_url,
             "SITE_URL": NOMADIK_SITE_URL,
+            "MCP_RISK_CATEGORY": mcp_ctx["MCP_RISK_CATEGORY"],
+            "MCP_FINDING_SUMMARY": mcp_ctx["MCP_FINDING_SUMMARY"],
+            "SCHEMA_DRIFT_SCORE": mcp_ctx["SCHEMA_DRIFT_SCORE"],
+            "MCP_FLAGS": mcp_ctx["MCP_FLAGS"],
         },
     }
     if recipient_email:
@@ -390,18 +446,52 @@ def _persist_combined_bullets(
     try:
         _ensure_audits_table(conn)
         highest_sev = _derive_highest_severity(ai_audit, combined_bullets)
+        schema_drift_score = int(getattr(ai_audit, "schema_drift_score", 0) or 0) if ai_audit else 0
+        schema_hash = str(getattr(ai_audit, "schema_hash", "") or "") if ai_audit else ""
+        auth_flags = list(getattr(ai_audit, "auth_scoping_flags", None) or []) if ai_audit else []
+        sandbox_flags = list(getattr(ai_audit, "sandbox_exposure_flags", None) or []) if ai_audit else []
+        mcp_summary = (
+            ai_audit.mcp_posture_summary()
+            if ai_audit and hasattr(ai_audit, "mcp_posture_summary")
+            else {
+                "schema_drift_score": schema_drift_score,
+                "schema_hash": schema_hash,
+                "auth_scoping_flags": auth_flags,
+                "sandbox_exposure_flags": sandbox_flags,
+            }
+        )
+        raw_blob = (
+            ai_audit.to_json()
+            if ai_audit and hasattr(ai_audit, "to_json")
+            else json.dumps({"domain": domain, "combined_bullets": combined_bullets})
+        )
         conn.execute(
             """
             INSERT INTO ai_posture_audits (
-                domain, scanned_at, finding_count, highest_severity, outreach_bullets_json, raw_result_json
+                domain,
+                scanned_at,
+                finding_count,
+                highest_severity,
+                outreach_bullets_json,
+                raw_result_json,
+                schema_drift_score,
+                schema_hash,
+                auth_scoping_flags,
+                sandbox_exposure_flags,
+                mcp_findings_json
             )
-            VALUES (?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(domain) DO UPDATE SET
                 scanned_at = excluded.scanned_at,
                 finding_count = excluded.finding_count,
                 highest_severity = excluded.highest_severity,
                 outreach_bullets_json = excluded.outreach_bullets_json,
-                raw_result_json = excluded.raw_result_json
+                raw_result_json = excluded.raw_result_json,
+                schema_drift_score = excluded.schema_drift_score,
+                schema_hash = excluded.schema_hash,
+                auth_scoping_flags = excluded.auth_scoping_flags,
+                sandbox_exposure_flags = excluded.sandbox_exposure_flags,
+                mcp_findings_json = excluded.mcp_findings_json
             """,
             (
                 domain,
@@ -409,7 +499,12 @@ def _persist_combined_bullets(
                 len(combined_bullets),
                 highest_sev,
                 json.dumps(combined_bullets),
-                json.dumps({"domain": domain, "combined_bullets": combined_bullets}),
+                raw_blob,
+                schema_drift_score,
+                schema_hash,
+                json.dumps(auth_flags),
+                json.dumps(sandbox_flags),
+                json.dumps(mcp_summary),
             ),
         )
         conn.commit()
@@ -446,7 +541,7 @@ async def run_batch(
         return []
 
     domains = [item["domain"] for item in leads]
-    scanner = AsyncMcpAiScanner(concurrency=15, timeout=7.0, check_subdomains=True)
+    scanner = AsyncMcpAiScanner(concurrency=15, timeout=7.0, check_subdomains=True, db_path=db_path)
     ai_results = await scanner.scan_domains(domains)
     save_results_to_sqlite(db_path, ai_results)
     by_domain = {r.domain: r for r in ai_results}
