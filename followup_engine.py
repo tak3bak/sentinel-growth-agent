@@ -5,12 +5,16 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional
-import urllib.request
-from dotenv import dotenv_values, load_dotenv
+from sentinel_core.brevo import (
+    check_daily_quota as _core_check_daily_quota,
+    render_clean_html,
+    send_brevo_email as _core_send_brevo_email,
+)
+from sentinel_core.config import BASE_DIR, load_env
+from sentinel_core.db import connect_db as _connect_db
 
-BASE_DIR = Path(__file__).resolve().parent
-load_dotenv(BASE_DIR / ".env.local", override=True)
-load_dotenv(BASE_DIR / ".env", override=False)
+load_env(BASE_DIR / ".env.local", override=True)
+load_env(BASE_DIR / ".env", override=False)
 
 DB_PATH = Path(os.getenv("DB_PATH", BASE_DIR / "leads.db"))
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
@@ -26,71 +30,36 @@ MAX_FOLLOWUPS_PER_RUN = int(os.getenv("MAX_FOLLOWUPS_PER_RUN", "40"))
 FOLLOWUP_DELAY_DAYS = int(os.getenv("FOLLOWUP_DELAY_DAYS", "2"))
 
 
-def _connect_db(db_path: Path = DB_PATH) -> sqlite3.Connection:
-    conn = sqlite3.connect(db_path, timeout=30.0)
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=30000;")
-    return conn
-
-
 def _get_brevo_api_key() -> str:
-    return (
-        os.getenv("BREVO_API_KEY", "").strip()
-        or dotenv_values(BASE_DIR / ".env").get("BREVO_API_KEY", "").strip()
-    )
-
-
-import html as html_lib
-
-def render_clean_html(text_body: str) -> str:
-    escaped = html_lib.escape(text_body)
-    linked = re.sub(r"(https?://[^\s<]+)", r'<a href="\1">\1</a>', escaped)
-    paras = [f"<p>{b.strip().replace(chr(10), '<br>')}</p>" for b in linked.split("\n\n") if b.strip()]
-    return '<html><body style="font-family:sans-serif;font-size:14px;line-height:1.5;color:#111;">' + "".join(paras) + "</body></html>"
-
+    load_env(BASE_DIR / ".env")
+    return os.getenv("BREVO_API_KEY", "").strip()
 
 
 def check_daily_quota(db_path=DB_PATH, daily_cap=280):
-    c = sqlite3.connect(db_path, timeout=30.0)
-    c.execute("PRAGMA busy_timeout=30000;")
-    used = c.execute(
-        "SELECT COUNT(*) FROM leads WHERE COALESCE(last_contacted_at, dispatched_at) >= datetime('now', '-24 hours') AND status IN ('DISPATCHED', 'DISPATCHED_ACTIVE', 'FOLLOWUP_SENT', 'COMPLETED');"
-    ).fetchone()[0]
-    c.close()
-    return used, used < daily_cap
+    return _core_check_daily_quota(db_path=db_path, daily_cap=daily_cap, cold_only=False)
 
 
 def send_brevo_email(to_email: str, subject: str, text_body: str) -> bool:
-    used, allowed = check_daily_quota(DB_PATH, int(os.getenv('BREVO_DAILY_CAP', '280')))
+    used, allowed = check_daily_quota(DB_PATH, int(os.getenv("BREVO_DAILY_CAP", "280")))
     if not allowed:
-        print(f'[!] Total daily Brevo safety cap reached ({used}/280 in 24h); leaving 20 credits for manual replies.')
+        print(f"[!] Total daily Brevo safety cap reached ({used}/280 in 24h); leaving 20 credits for manual replies.")
         return False
     api_key = _get_brevo_api_key()
     if not api_key:
         print("[!] BREVO_API_KEY missing; cannot send live follow-up.")
         return False
-
-    payload = {
-        "sender": {"name": SENDER_NAME, "email": SENDER_EMAIL},
-        "to": [{"email": to_email}],
-        "subject": subject,
-        "textContent": text_body,
-        "htmlContent": render_clean_html(text_body),
-        "tags": ["sentinel-perimeter"],
-    }
-    req = urllib.request.Request(
-        "https://api.brevo.com/v3/smtp/email",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "accept": "application/json",
-            "content-type": "application/json",
-            "api-key": api_key,
-        },
-        method="POST",
-    )
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            return resp.status in (200, 201, 202)
+        _core_send_brevo_email(
+            to_email=to_email,
+            subject=subject,
+            text_body=text_body,
+            sender_name=SENDER_NAME,
+            sender_email=SENDER_EMAIL,
+            include_html=True,
+            tags=["sentinel-perimeter"],
+            api_key=api_key,
+        )
+        return True
     except Exception as exc:
         print(f"[!] Brevo send error for {to_email}: {exc}")
         return False
