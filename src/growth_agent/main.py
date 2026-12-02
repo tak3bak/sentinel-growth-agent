@@ -318,29 +318,107 @@ def run_revenue_campaign():
 
 @app.post("/api/v1/webhook")
 async def stripe_webhook(request: Request):
+    from datetime import datetime, timezone
+    import json
+
     payload = await request.body()
     sig_header = request.headers.get("stripe-signature")
 
     try:
-        event = stripe.Webhook.construct_event(
-            payload, sig_header, STRIPE_WEBHOOK_SECRET)
+        event = stripe.Webhook.construct_event(payload, sig_header, STRIPE_WEBHOOK_SECRET)
     except Exception:
         if os.getenv("ENVIRONMENT") == "test":
-            import json
             event = json.loads(payload.decode("utf-8"))
         else:
             raise HTTPException(status_code=400, detail="Invalid webhook signature")
 
-    if event.get("type") == "checkout.session.completed":
-        session = event.get("data", {}).get("object", {})
-        email = session.get("customer_email")
-        customer_id = session.get("customer")
+    event_type = event.get("type")
+    obj = event.get("data", {}).get("object", {})
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+    if event_type == "checkout.session.completed":
+        email = (obj.get("customer_email") or "").strip().lower()
+        sub_id = (obj.get("subscription") or obj.get("customer") or "sub_mock").strip()
+        meta_tier = (obj.get("metadata") or {}).get("tier") or "pro"
+        normalized_tier = str(meta_tier).strip().upper()
+        normalized_status = "ACTIVE"
+
         if email:
             with get_db() as conn:
+                sub_cols = [c[1] for c in conn.execute("PRAGMA table_info(subscriptions)").fetchall()]
+                if "updated_at" not in sub_cols:
+                    conn.execute("ALTER TABLE subscriptions ADD COLUMN updated_at TEXT")
                 conn.execute(
-                    "INSERT OR REPLACE INTO subscriptions (customer_email, subscription_id, tier, status) VALUES (?, ?, ?, ?)",
-                    (email, customer_id or "sub_mock", "pro", "active")
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_subscriptions_customer_email ON subscriptions(customer_email)"
                 )
+                conn.execute(
+                    """
+                    INSERT INTO subscriptions (customer_email, subscription_id, tier, status, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(customer_email) DO UPDATE SET
+                        subscription_id = excluded.subscription_id,
+                        tier = excluded.tier,
+                        status = excluded.status,
+                        updated_at = excluded.updated_at
+                    """,
+                    (email, sub_id, normalized_tier, normalized_status, now_iso),
+                )
+
+                lead_cols = [c[1] for c in conn.execute("PRAGMA table_info(leads)").fetchall()]
+                match_cols = [c for c in ("email", "contact_email", "recipient_email") if c in lead_cols]
+                if match_cols:
+                    where_sql = " OR ".join(f"LOWER(COALESCE({c}, '')) = ?" for c in match_cols)
+                    params = [email] * len(match_cols)
+                    note_entry = f"subscribed ({normalized_tier}, {sub_id}) at {now_iso}"
+                    if "updated_at" in lead_cols:
+                        conn.execute(
+                            f"""
+                            UPDATE leads
+                            SET status = 'CONVERTED',
+                                outreach_notes = COALESCE(outreach_notes || ' | ', '') || ?,
+                                updated_at = ?
+                            WHERE {where_sql}
+                            """,
+                            (note_entry, now_iso, *params),
+                        )
+                    else:
+                        conn.execute(
+                            f"""
+                            UPDATE leads
+                            SET status = 'CONVERTED',
+                                outreach_notes = COALESCE(outreach_notes || ' | ', '') || ?
+                            WHERE {where_sql}
+                            """,
+                            (note_entry, *params),
+                        )
                 conn.commit()
+
+    elif event_type in ("customer.subscription.deleted", "customer.subscription.updated"):
+        sub_id = (obj.get("id") or "").strip()
+        raw_status = (obj.get("status") or "").strip().upper()
+        if event_type == "customer.subscription.deleted" or raw_status in ("CANCELED", "UNPAID", "PAST_DUE"):
+            mapped_status = "CANCELED" if event_type == "customer.subscription.deleted" or raw_status == "CANCELED" else raw_status
+            if sub_id:
+                with get_db() as conn:
+                    sub_cols = [c[1] for c in conn.execute("PRAGMA table_info(subscriptions)").fetchall()]
+                    if "updated_at" in sub_cols:
+                        conn.execute(
+                            """
+                            UPDATE subscriptions
+                            SET status = ?, updated_at = ?
+                            WHERE subscription_id = ?
+                            """,
+                            (mapped_status, now_iso, sub_id),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE subscriptions
+                            SET status = ?
+                            WHERE subscription_id = ?
+                            """,
+                            (mapped_status, sub_id),
+                        )
+                    conn.commit()
 
     return {"status": "success"}
