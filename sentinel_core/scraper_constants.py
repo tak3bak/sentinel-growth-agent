@@ -243,6 +243,7 @@ EXCLUDED_DOMAINS = {
     "localhost",
     "mapquest.com",
     "mcdonaldhopkins.com",
+    "mclaneco.com",
     "medium.com",
     "medvet.com",
     "microsoft.com",
