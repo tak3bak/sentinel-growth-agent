@@ -116,7 +116,8 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
     dmarc_gap = (not dmarc) or ("p=none" in dmarc) or ("missing_dmarc" in combined_issues)
     med_sev = ("cors", "spf", "csp", "hsts", "header", "mcp", "ssl", "tls")
 
-    if ai_sev in ("critical", "high") or any(s in combined_issues for s in true_emergency):
+    infra_issues = findings if ai_sev == "low" else combined_issues
+    if ai_sev in ("critical", "high") or any(s in infra_issues for s in true_emergency):
         score += 40
         tier = "EMERGENCY_1499"
     elif dmarc_gap or any(s in combined_issues for s in med_sev) or is_ai_mode:
