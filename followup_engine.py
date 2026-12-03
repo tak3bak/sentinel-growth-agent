@@ -5,7 +5,9 @@ import sqlite3
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
+from urllib.parse import quote
+
 from sentinel_core.brevo import (
     check_daily_quota as _core_check_daily_quota,
     render_clean_html,
@@ -25,10 +27,66 @@ OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
 SENDER_NAME = os.getenv("SENDER_NAME", "Kalen Vandenbos")
 SENDER_EMAIL = os.getenv("SENDER_EMAIL", "outreach@nomadik.site")
 SENDER_ORG = os.getenv("SENDER_ORG", "Nomadik Security Operations")
-PRICING_URL = os.getenv("PRICING_URL", "https://nomadik.site/teardown")
+PRICING_URL = os.getenv("PRICING_URL", "https://nomadik.site/audit")
 LIVE_CAMPAIGN_CUTOFF = os.getenv("LIVE_CAMPAIGN_CUTOFF", "2026-11-27 22:00:00")
 MAX_FOLLOWUPS_PER_RUN = int(os.getenv("MAX_FOLLOWUPS_PER_RUN", "40"))
 FOLLOWUP_DELAY_DAYS = int(os.getenv("FOLLOWUP_DELAY_DAYS", "2"))
+
+GENERIC_FIRST_NAMES = {
+    "", "team", "admin", "info", "sales", "support", "contact", "office",
+    "owner", "manager", "hello", "receptionist", "billing", "security",
+    "frontdesk", "service", "services", "help", "careers", "hr",
+}
+
+
+def _clean_company_label(company_name: str, domain: str) -> str:
+    raw = (company_name or "").strip()
+    if not raw:
+        return domain
+    raw = re.split(r"\s*[|\u2014\u2013]\s*", raw, maxsplit=1)[0].strip()
+    if not raw or len(raw) > 42 or raw.lower().startswith("hire the best"):
+        return domain
+    if raw.isupper() and len(raw) > 6:
+        raw = raw.title()
+    return raw
+
+
+def _clean_greeting(prospect_name: str, company_label: str) -> str:
+    raw = (prospect_name or "").strip()
+    if raw and not raw.lower().endswith(" team"):
+        first = re.sub(r"[^A-Za-z'-]", "", raw.split()[0])
+        if first and len(first) >= 2 and first.lower() not in GENERIC_FIRST_NAMES:
+            return f"Hi {first.capitalize()},"
+    if company_label and "." not in company_label:
+        return f"Hi {company_label} team,"
+    return "Hi there,"
+
+
+def _tier_slug(recommended_tier: Optional[str]) -> str:
+    tier_up = (recommended_tier or "").strip().upper()
+    if tier_up in ("EMERGENCY_1499", "EMERGENCY"):
+        return "emergency_1499"
+    return "core"
+
+
+def build_audit_url(
+    domain: str,
+    recommended_tier: Optional[str] = None,
+    base_url: Optional[str] = None,
+) -> str:
+    raw_base = (base_url or PRICING_URL or "https://nomadik.site/audit").strip()
+    if "/teardown" in raw_base:
+        raw_base = raw_base.replace("/teardown", "/audit")
+    clean_base = raw_base.rstrip("/")
+    clean_domain = (
+        re.sub(r"^https?://", "", (domain or "").strip().lower())
+        .split("/")[0]
+        .strip(".")
+    )
+    if not clean_domain:
+        return clean_base
+    slug = _tier_slug(recommended_tier)
+    return f"{clean_base}/?target={quote(clean_domain)}&tier={slug}"
 
 
 def _get_brevo_api_key() -> str:
@@ -95,29 +153,42 @@ class FollowUpGenerator:
         domain: str,
         step: int,
         original_subject: str,
+        recommended_tier: Optional[str] = None,
     ) -> Dict[str, str]:
+        company_label = _clean_company_label(company_name, domain)
+        greeting = _clean_greeting(prospect_name, company_label)
+        audit_url = build_audit_url(domain, recommended_tier)
+        slug = _tier_slug(recommended_tier)
+        tier_summary = (
+            "4-Hour Emergency Lockdown ($1,499 one-time) or Sentinel Core ($99/mo, cancel anytime)"
+            if slug == "emergency_1499"
+            else "Sentinel Core ($99/mo, cancel anytime — includes exact fixes, zero downtime, and 24/7 watch)"
+        )
+
         if step == 1:
             system_prompt = (
-                f"You are a cybersecurity consultant at {SENDER_ORG}. "
-                f"Draft a short 2-3 sentence follow-up email (under 65 words). "
-                f"Rules: 1. Re-reference the external security perimeter report on {domain}. "
-                f"2. Include a low-pressure CTA referencing {PRICING_URL}. "
-                f"3. Sign off exactly as:\n{SENDER_NAME}\n{SENDER_ORG}"
+                f"You write plain-English business security follow-up emails for {SENDER_ORG}. "
+                f"Keep it under 65 words, warm, clear, and jargon-free (explain risks in plain English). "
+                f"Rules: 1. Start with '{greeting}'. "
+                f"2. Briefly remind them of the live security check for {company_label} ({domain}) and include this exact link: {audit_url}. "
+                f"3. Mention {tier_summary} and invite a quick reply if they want plain-English help. "
+                f"4. Sign off cleanly as:\n{SENDER_NAME}\n{SENDER_ORG}"
             )
             user_prompt = (
-                f"Prospect: {prospect_name}, Company: {company_name}, Domain: {domain}. "
+                f"Company: {company_label}, Domain: {domain}, Audit URL: {audit_url}. "
                 f"Subject must be: Re: {original_subject}"
             )
         else:
             system_prompt = (
-                f"You are a cybersecurity consultant at {SENDER_ORG}. "
-                f"Draft a polite 2-sentence close-out email (under 50 words). "
-                f"Rules: 1. State you assume DMARC, TLS, and perimeter monitoring on {domain} are handled right now. "
-                f"2. Leave {PRICING_URL} in case needs change. "
-                f"3. Sign off exactly as:\n{SENDER_NAME}\n{SENDER_ORG}"
+                f"You write brief, respectful final follow-up emails for {SENDER_ORG}. "
+                f"Keep it under 55 words and in plain business English. "
+                f"Rules: 1. Start with '{greeting}'. "
+                f"2. Note that if website security and email anti-spoofing on {domain} are already handled, you won't keep pinging them. "
+                f"3. Include this exact link in case they want to check their live report later: {audit_url}. "
+                f"4. Sign off cleanly as:\n{SENDER_NAME}\n{SENDER_ORG}"
             )
             user_prompt = (
-                f"Prospect: {prospect_name}, Company: {company_name}, Domain: {domain}. "
+                f"Company: {company_label}, Domain: {domain}, Audit URL: {audit_url}. "
                 f"Subject must be: Re: {original_subject}"
             )
 
@@ -136,7 +207,7 @@ class FollowUpGenerator:
                 "required": ["subject_line", "email_body"],
             },
             "stream": False,
-            "options": {"num_predict": 200, "temperature": 0.5},
+            "options": {"num_predict": 220, "temperature": 0.4},
         }
 
         try:
@@ -152,8 +223,8 @@ class FollowUpGenerator:
             clean_json = match.group(0) if match else raw
             data = json.loads(clean_json)
             body = str(data.get("email_body", "")).replace("<br><br>", "\n\n").replace("<br>", "\n").strip()
-            if not body or "[" in body:
-                raise ValueError("invalid/placeholder email_body")
+            if not body or "[" in body or audit_url not in body:
+                raise ValueError("invalid/placeholder or missing personalized audit URL")
             data["subject_line"] = f"Re: {original_subject}"
             data["email_body"] = body
             return data
@@ -162,19 +233,22 @@ class FollowUpGenerator:
                 return {
                     "subject_line": f"Re: {original_subject}",
                     "email_body": (
-                        f"Hi {prospect_name},\n\n"
-                        f"Following up briefly on the external security perimeter report I sent over for {company_name} ({domain}).\n\n"
-                        f"If you'd like us to lock down your DMARC/SPF alignment and exposed web headers, remediation tiers are outlined here: {PRICING_URL}\n\n"
-                        f"Best regards,\n{SENDER_NAME}\n{SENDER_ORG}"
+                        f"{greeting}\n\n"
+                        f"Quick note in case the security check for {company_label} ({domain}) got buried.\n\n"
+                        f"You can view your live report and see how {tier_summary} works here:\n"
+                        f"{audit_url}\n\n"
+                        f"No software to install and zero downtime—or just reply if you want me to walk through what matters most in plain English.\n\n"
+                        f"Best,\n{SENDER_NAME}\n{SENDER_ORG}"
                     ),
                 }
             return {
                 "subject_line": f"Re: {original_subject}",
                 "email_body": (
-                    f"Hi {prospect_name},\n\n"
-                    f"I assume perimeter monitoring and email authentication for {domain} are already covered, so I won't follow up further.\n\n"
-                    f"If you ever want a quick security remediation pass down the line, you can reach us anytime at {PRICING_URL}\n\n"
-                    f"Best regards,\n{SENDER_NAME}\n{SENDER_ORG}"
+                    f"{greeting}\n\n"
+                    f"If website protection and email anti-spoofing on {domain} are already covered, I will leave it there and won't follow up again.\n\n"
+                    f"Whenever you want to check your live report or turn on monitoring, your link stays ready here:\n"
+                    f"{audit_url}\n\n"
+                    f"Best,\n{SENDER_NAME}\n{SENDER_ORG}"
                 ),
             }
 
@@ -218,7 +292,8 @@ def process_followups(dry_run: bool = False, limit: int = MAX_FOLLOWUPS_PER_RUN)
         domain = str(lead["domain"]).strip()
         keys = set(lead.keys())
         raw_name = lead["prospect_name"] if "prospect_name" in keys and lead["prospect_name"] else ""
-        name = str(raw_name).strip() or f"{company} Team"
+        name = str(raw_name).strip()
+        rec_tier = lead["recommended_tier"] if "recommended_tier" in keys and lead["recommended_tier"] else "CORE"
         step = int(lead["sequence_step"] or 0)
         last_contact = (
             (lead["last_contacted_at"] if "last_contacted_at" in keys and lead["last_contacted_at"] else None)
@@ -233,7 +308,6 @@ def process_followups(dry_run: bool = False, limit: int = MAX_FOLLOWUPS_PER_RUN)
         )
         if not target_email:
             continue
-
         subject_orig = (
             str(lead["subject_line"]).strip()
             if "subject_line" in keys and lead["subject_line"]
@@ -253,7 +327,7 @@ def process_followups(dry_run: bool = False, limit: int = MAX_FOLLOWUPS_PER_RUN)
 
         next_step = step + 1
         pitch = FollowUpGenerator.generate_followup(
-            name, company, domain, next_step, subject_orig
+            name, company, domain, next_step, subject_orig, recommended_tier=rec_tier
         )
         sub = pitch.get("subject_line", f"Re: {subject_orig}")
         body = pitch.get("email_body", "")
