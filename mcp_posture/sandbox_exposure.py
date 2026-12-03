@@ -31,11 +31,16 @@ class SandboxExposureResult:
     highest_severity: str | None = None
 
 
+def _is_oauth_metadata_path(path: str) -> bool:
+    path_lower = (path or "").lower()
+    return "/.well-known/oauth-protected-resource" in path_lower
+
+
 def _looks_like_mcp_surface(path: str, lower_headers: dict[str, str], payload: Any, raw_text: str) -> bool:
     if "mcp-session-id" in lower_headers:
         return True
     path_lower = (path or "").lower()
-    if path_lower.endswith(("/mcp", "/.well-known/mcp.json", "/.well-known/oauth-protected-resource")):
+    if path_lower.endswith(("/mcp", "/.well-known/mcp.json")) or _is_oauth_metadata_path(path_lower):
         return True
     if isinstance(payload, dict):
         if any(k in payload for k in ("jsonrpc", "capabilities", "tools", "serverInfo", "protocolVersion", "transport")):
@@ -81,11 +86,12 @@ def evaluate_sandbox_exposure(
 
     acao = lower_headers.get("access-control-allow-origin", "").strip()
     if acao and _looks_like_mcp_surface(path, lower_headers, payload, raw_text):
-        flags.append("cross_origin_mcp_bridge_exposed")
-        summaries.append(
-            f"MCP transport endpoint ({path}) exposes Access-Control-Allow-Origin: {acao} to browser contexts"
-        )
-        severities.append("high" if acao != "*" else "medium")
+        if not (_is_oauth_metadata_path(path) and acao == "*"):
+            flags.append("cross_origin_mcp_bridge_exposed")
+            summaries.append(
+                f"MCP transport endpoint ({path}) exposes Access-Control-Allow-Origin: {acao} to browser contexts"
+            )
+            severities.append("high" if acao != "*" else "medium")
 
     rank = {"high": 0, "medium": 1, "low": 2}
     highest = min(severities, key=lambda s: rank.get(s, 9)) if severities else None
