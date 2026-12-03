@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>72-Hour Exposure &amp; AI Posture Teardown — Williams Weese Pepple &amp; Ferguson (williamsweese.com)</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #121826;
+      --panel-2: #182133;
+      --text: #eef2f7;
+      --muted: #9aa7bd;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --border: #263248;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      line-height: 1.55;
+    }
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 32px 20px 64px;
+    }
+    .header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 20px;
+      margin-bottom: 28px;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      gap: 16px;
+    }
+    .org { color: var(--accent); font-weight: 700; font-size: 0.85rem; letter-spacing: 0.06em; text-transform: uppercase; }
+    h1 { margin: 6px 0; font-size: 1.85rem; }
+    .sub { color: var(--muted); font-size: 0.95rem; }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+      gap: 14px;
+      margin-bottom: 28px;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .kpi .label { color: var(--muted); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi .val { font-size: 1.35rem; font-weight: 700; margin-top: 4px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 16px 0 28px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    th, td {
+      text-align: left;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border);
+      font-size: 0.9rem;
+      vertical-align: top;
+    }
+    th { background: var(--panel-2); color: var(--muted); font-size: 0.8rem; text-transform: uppercase; }
+    code, pre {
+      font-family: var(--mono);
+      font-size: 0.84rem;
+    }
+    pre {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .finding-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      margin-bottom: 14px;
+    }
+    .finding-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 8px;
+    }
+    .finding-head h3 { margin: 0; font-size: 1.05rem; }
+    .pill {
+      font-size: 0.75rem;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      text-transform: uppercase;
+    }
+    .sev-high { background: rgba(239, 68, 68, 0.18); color: #fca5a5; }
+    .sev-med { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
+    .meta-box {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+      margin-top: 20px;
+    }
+    .credit-banner {
+      background: var(--panel-2);
+      border-left: 4px solid var(--ok);
+      border-radius: 8px;
+      padding: 16px 18px;
+      margin-top: 28px;
+    }
+    @media print {
+      body { background: #ffffff; color: #111827; }
+      .kpi, table, .finding-card, .meta-box, .credit-banner, pre {
+        background: #ffffff;
+        color: #111827;
+        border-color: #d1d5db;
+      }
+      th { background: #f3f4f6; color: #111827; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <div class="org">Nomadik Security Operations • 72-Hour Teardown ($299)</div>
+        <h1>External Exposure &amp; AI Posture Teardown</h1>
+        <div class="sub">Target: <strong>Williams Weese Pepple &amp; Ferguson</strong> (<code>williamsweese.com</code>) • Contact: <code>info@williamsweese.com</code></div>
+      </div>
+      <div class="sub">
+        <div>Generated: <code>2026-12-03 09:42 UTC</code></div>
+        <div>Architect: Kalen Vandenbos (<code>outreach@nomadik.site</code>)</div>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="label">Highest Severity</div>
+        <div class="val">LOW</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Confirmed Findings</div>
+        <div class="val">4</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Recommended Tier</div>
+        <div class="val">CORE</div>
+      </div>
+      <div class="kpi">
+        <div class="label">Lead Score</div>
+        <div class="val">63</div>
+      </div>
+    </div>
+
+    <h2>DNS, Mail &amp; Edge Posture Snapshot</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>Control</th>
+          <th>Observed Value</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><strong>SPF Record</strong></td>
+          <td><code>v=spf1 include:spf.protection.outlook.com include:_spf.trustifi.com -all</code></td>
+        </tr>
+        <tr>
+          <td><strong>DMARC Record</strong></td>
+          <td><code>v=DMARC1; p=none; pct=100; rua=mailto:rua@dmarc.trustifi.com;</code></td>
+        </tr>
+        
+        <tr>
+          <td><strong>Live HTTP / Edge Headers</strong></td>
+          <td><pre style="margin:0">status: 200
+server: LiteSpeed
+strict-transport-security: max-age=63072000
+permissions-policy: accelerometer=(), autoplay=(), camera=(), cross-origin-isolated=(), display-capture=(self), encrypted-media=(), fullscreen=*, geolocation=(self), gyroscope=(), keyboard-map=(), magnetometer=(), microphone=(), midi=(), payment=*, picture-in-picture=*, publickey-credentials-get=(), screen-wake-lock=(), sync-xhr=*, usb=(), xr-spatial-tracking=(), gamepad=(), serial=()
+x-frame-options: SAMEORIGIN
+x-content-type-options: nosniff
+referrer-policy: strict-origin-when-cross-origin</pre></td>
+        </tr>
+        
+      </tbody>
+    </table>
+
+    <h2>Findings &amp; Remediation Guidance</h2>
+    
+            <article class="finding-card">
+              <div class="finding-head">
+                <h3>Finding 1: Observed Posture Signal #1</h3>
+                <span class="pill sev-med">MEDIUM</span>
+              </div>
+              <p><strong>Observation:</strong> Perimeter baseline check queued for williamsweese.com</p>
+              <p><strong>Recommended Action:</strong> Enforce strict DNS DMARC/SPF alignment, security headers, and authenticated MCP/API access.</p>
+            </article>
+            
+            <article class="finding-card">
+              <div class="finding-head">
+                <h3>Finding 2: Observed Posture Signal #2</h3>
+                <span class="pill sev-med">MEDIUM</span>
+              </div>
+              <p><strong>Observation:</strong> Verify DMARC enforcement policy, SPF sender alignment, HSTS, and CSP headers</p>
+              <p><strong>Recommended Action:</strong> Enforce strict DNS DMARC/SPF alignment, security headers, and authenticated MCP/API access.</p>
+            </article>
+            
+            <article class="finding-card">
+              <div class="finding-head">
+                <h3>Finding 3: Observed Posture Signal #3</h3>
+                <span class="pill sev-high">HIGH</span>
+              </div>
+              <p><strong>Observation:</strong> Audit exposed API/OpenAPI, CORS, and MCP/agent endpoints before exposure</p>
+              <p><strong>Recommended Action:</strong> Enforce strict DNS DMARC/SPF alignment, security headers, and authenticated MCP/API access.</p>
+            </article>
+            
+            <article class="finding-card">
+              <div class="finding-head">
+                <h3>Finding 4: Missing HTTP Security Headers on Web Edge</h3>
+                <span class="pill sev-med">MEDIUM</span>
+              </div>
+              <p><strong>Observation:</strong> Live HEAD response missing: content-security-policy.</p>
+              <p><strong>Recommended Action:</strong> Configure HSTS (max-age=31536000; includeSubDomains), X-Content-Type-Options: nosniff, Referrer-Policy, and Content-Security-Policy on edge/reverse proxy.</p>
+            </article>
+            
+
+    <div class='meta-box'><strong>Outreach &amp; Telemetry Notes:</strong><pre>1:1 plain-text checkin sent 2026-12-02T17:00:15.159017+00:00 (7x clicks) | fix-resolved checkin sent 2026-12-02T21:15:18.711690+00:00 (7x clicks)</pre></div>
+
+    <div class="credit-banner">
+      <strong>$299 Teardown Credit Policy:</strong> 100% of your $299 teardown fee credits toward <strong>Sentinel Core</strong> ($99/mo, cancel anytime) or the <strong>4-Hour Emergency Lockdown</strong> ($1,499 one-time, includes 30 days of Sentinel Core) within 30 days. Portal: <code>https://nomadik.site/deliverables/</code>
+    </div>
+  </div>
+</body>
+</html>
