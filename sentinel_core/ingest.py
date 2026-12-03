@@ -8,12 +8,81 @@ import sqlite3
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from urllib.parse import urlparse
 from urllib.request import Request, urlopen
 
 from .config import BASE_DIR, load_env
 from .db import connect_db, get_table_columns
 from .enrichment import enrich_domain_metadata, is_dns_live
-from .scraper_constants import ENRICH_WORKERS, MAX_NEW_LEADS, REQUIRE_VERIFIED_EMAIL
+from .scraper_constants import (
+    BLOCKLIST,
+    ENRICH_WORKERS,
+    EXCLUDED_DOMAINS,
+    MAX_NEW_LEADS,
+    REQUIRE_VERIFIED_EMAIL,
+)
+
+BLOCKED_ENTERPRISE_DOMAINS = {
+    "forbes.com",
+    "zoominfo.com",
+    "care.com",
+    "theorg.com",
+    "palmetto.com",
+    "linkedin.com",
+    "github.com",
+    "crunchbase.com",
+    "g2.com",
+    "capterra.com",
+}
+
+DISQUALIFIED_ROLE_PREFIXES = {
+    "privacy",
+    "stateremoval",
+    "accolades",
+    "abuse",
+    "postmaster",
+    "noreply",
+    "no-reply",
+    "donotreply",
+    "legal",
+    "dmca",
+    "unsubscribe",
+}
+
+
+def _normalize_candidate_domain(raw_domain: str) -> str:
+    cleaned = (raw_domain or "").strip().lower()
+    if "://" in cleaned:
+        cleaned = urlparse(cleaned).netloc
+    cleaned = cleaned.split(":")[0].lstrip("www.").strip(".")
+    return cleaned
+
+
+def _should_skip_pre_scan(domain: str, email_hint: str = "") -> str | None:
+    """Return a skip reason if domain or email should be disqualified before DNS/HTTP enrichment."""
+    if not domain or "." not in domain:
+        return "invalid_domain"
+
+    if domain in EXCLUDED_DOMAINS or any(domain.endswith(f".{d}") for d in EXCLUDED_DOMAINS):
+        return "scraper_excluded_domain"
+
+    if domain in BLOCKED_ENTERPRISE_DOMAINS or any(
+        domain.endswith(f".{d}") for d in BLOCKED_ENTERPRISE_DOMAINS
+    ):
+        return "enterprise_or_aggregator_domain"
+
+    if hasattr(BLOCKLIST, "is_blocked") and BLOCKLIST.is_blocked(domain):
+        return "blocklisted_domain"
+
+    em = (email_hint or "").strip().lower()
+    if em and "@" in em:
+        local = em.split("@", 1)[0]
+        if local in DISQUALIFIED_ROLE_PREFIXES:
+            return f"role_mailbox:{local}"
+        if hasattr(BLOCKLIST, "is_blocked") and BLOCKLIST.is_blocked(em):
+            return "blocklisted_email"
+
+    return None
 
 
 def sync_brevo_bounces(db_path: Path) -> int:
@@ -31,7 +100,11 @@ def sync_brevo_bounces(db_path: Path) -> int:
     except Exception:
         return 0
 
-    bounced_emails = {str(ev.get("email", "")).strip().lower() for ev in events if ev.get("email")}
+    bounced_emails = {
+        str(ev.get("email", "")).strip().lower()
+        for ev in events
+        if ev.get("email")
+    }
     if not bounced_emails:
         return 0
 
@@ -52,15 +125,30 @@ def sync_brevo_bounces(db_path: Path) -> int:
 
 
 def _probe_candidate(pair: tuple[str, str]) -> tuple[str, str, str] | None:
-    clean_domain, explicit_email = pair
+    raw_domain, explicit_email = pair
+    clean_domain = _normalize_candidate_domain(raw_domain)
+    explicit_clean = (explicit_email or "").strip().lower()
+
+    skip_reason = _should_skip_pre_scan(clean_domain, explicit_clean)
+    if skip_reason:
+        logging.debug(f"Pre-scan skipped {clean_domain or raw_domain}: {skip_reason}")
+        return None
+
     if not is_dns_live(clean_domain):
         return None
+
     company_name, scraped_email = enrich_domain_metadata(clean_domain)
-    contact = explicit_email or scraped_email
+    contact = explicit_clean or (scraped_email or "").strip().lower()
+
+    if contact and "@" in contact and contact.split("@", 1)[0] in DISQUALIFIED_ROLE_PREFIXES:
+        logging.debug(f"Skipped {clean_domain}: role mailbox {contact}")
+        return None
+
     if not contact:
         if REQUIRE_VERIFIED_EMAIL:
             return None
         contact = f"info@{clean_domain}"
+
     return clean_domain, company_name, contact
 
 
@@ -73,11 +161,22 @@ def ingest_domains(db_path: Path, candidates: list[tuple[str, str]]) -> int:
     cursor = conn.cursor()
     cols = get_table_columns(conn, "leads")
     existing = {
-        row[0].strip().lower()
+        _normalize_candidate_domain(row[0])
         for row in cursor.execute("SELECT domain FROM leads WHERE domain IS NOT NULL").fetchall()
+        if row[0]
     }
 
-    unseen = [(d, e) for d, e in candidates if d not in existing]
+    unseen: list[tuple[str, str]] = []
+    seen_batch: set[str] = set()
+    for raw_d, raw_e in candidates:
+        norm_d = _normalize_candidate_domain(raw_d)
+        if not norm_d or norm_d in existing or norm_d in seen_batch:
+            continue
+        if _should_skip_pre_scan(norm_d, raw_e):
+            continue
+        seen_batch.add(norm_d)
+        unseen.append((norm_d, (raw_e or "").strip().lower()))
+
     if not unseen:
         conn.close()
         return 0
@@ -100,18 +199,18 @@ def ingest_domains(db_path: Path, candidates: list[tuple[str, str]]) -> int:
             lead_id = f"lead_{uuid.uuid4().hex[:8]}"
             if "company_name" in cols:
                 query = """
-                INSERT INTO leads (
-                    id, domain, company_name, email, contact_email, recipient_email,
-                    status, sequence_step, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?)
+                    INSERT INTO leads (
+                        id, domain, company_name, email, contact_email, recipient_email,
+                        status, sequence_step, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING', 0, ?, ?)
                 """
                 params = (lead_id, clean_domain, company_name, contact, contact, contact, now, now)
             else:
                 query = """
-                INSERT INTO leads (
-                    id, domain, email, contact_email, recipient_email,
-                    status, sequence_step, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, 'PENDING', 0, ?, ?)
+                    INSERT INTO leads (
+                        id, domain, email, contact_email, recipient_email,
+                        status, sequence_step, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 'PENDING', 0, ?, ?)
                 """
                 params = (lead_id, clean_domain, contact, contact, contact, now, now)
 

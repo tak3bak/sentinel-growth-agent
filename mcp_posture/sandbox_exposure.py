@@ -35,10 +35,10 @@ def _looks_like_mcp_surface(path: str, lower_headers: dict[str, str], payload: A
     if "mcp-session-id" in lower_headers:
         return True
     path_lower = (path or "").lower()
-    if path_lower.endswith("/mcp") or path_lower.endswith("/.well-known/oauth-protected-resource"):
+    if path_lower.endswith(("/mcp", "/.well-known/mcp.json", "/.well-known/oauth-protected-resource")):
         return True
     if isinstance(payload, dict):
-        if any(k in payload for k in ("jsonrpc", "capabilities", "tools", "serverInfo", "protocolVersion")):
+        if any(k in payload for k in ("jsonrpc", "capabilities", "tools", "serverInfo", "protocolVersion", "transport")):
             return True
         result_obj = payload.get("result")
         if isinstance(result_obj, dict) and any(k in result_obj for k in ("capabilities", "tools", "serverInfo", "protocolVersion")):

@@ -256,8 +256,73 @@ def _fetch_from_certspotter(keyword: str, limit: int = 25, tld: str = "com") -> 
     return found
 
 
+_NOISE_DISCOVERY_HOSTS = {
+    "github.com",
+    "raw.githubusercontent.com",
+    "gist.github.com",
+    "npmjs.com",
+    "www.npmjs.com",
+    "registry.npmjs.org",
+    "pypi.org",
+    "huggingface.co",
+    "x.com",
+    "twitter.com",
+    "discord.com",
+    "discord.gg",
+    "youtube.com",
+    "youtu.be",
+    "wikipedia.org",
+    "modelcontextprotocol.io",
+    "spec.modelcontextprotocol.io",
+}
+
+
+def _is_noise_discovery_domain(dom: str) -> bool:
+    if not dom or "." not in dom:
+        return True
+    return dom in _NOISE_DISCOVERY_HOSTS or any(
+        dom.endswith(f".{h}") for h in _NOISE_DISCOVERY_HOSTS
+    )
+
+
+def _extract_domains_from_registry_payload(raw_text: str, is_json_endpoint: bool) -> list[str]:
+    extracted: list[str] = []
+    if is_json_endpoint:
+        try:
+            data = json.loads(raw_text)
+        except Exception:
+            data = None
+        if isinstance(data, dict):
+            for obj in data.get("objects") or []:
+                if isinstance(obj, dict):
+                    pkg = obj.get("package") if isinstance(obj.get("package"), dict) else obj
+                    links = pkg.get("links") if isinstance(pkg, dict) and isinstance(pkg.get("links"), dict) else {}
+                    for key in ("homepage", "repository", "url", "website", "endpoint"):
+                        val = links.get(key) if key in links else pkg.get(key) if isinstance(pkg, dict) else None
+                        if isinstance(val, str) and val.strip():
+                            dom = normalize_domain(val)
+                            if dom and not _is_noise_discovery_domain(dom):
+                                extracted.append(dom)
+            for key in ("servers", "items", "results", "data"):
+                rows = data.get(key)
+                if isinstance(rows, list):
+                    for row in rows:
+                        if isinstance(row, dict):
+                            for field_name in ("url", "homepage", "website", "domain", "server_url", "endpoint"):
+                                val = row.get(field_name)
+                                if isinstance(val, str) and val.strip():
+                                    dom = normalize_domain(val)
+                                    if dom and not _is_noise_discovery_domain(dom):
+                                        extracted.append(dom)
+    for link in re.findall(r"https?://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,24}(?:/[^\s)\]>\"\'`]*)?", raw_text):
+        dom = normalize_domain(link)
+        if dom and not _is_noise_discovery_domain(dom):
+            extracted.append(dom)
+    return extracted
+
+
 def _fetch_from_mcp_registries(limit: int = 80) -> list[tuple[str, str]]:
-    """Discover real B2B AI/SaaS domains hosting MCP servers via npm registry JSON & GitHub MCP lists."""
+    """Discover real B2B AI/SaaS domains hosting MCP servers via npm registry JSON, directories & GitHub MCP lists."""
     bl = _active_blocklist()
     found: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -265,6 +330,7 @@ def _fetch_from_mcp_registries(limit: int = 80) -> list[tuple[str, str]]:
         "https://registry.npmjs.org/-/v1/search?text=mcp-server&size=100",
         "https://registry.npmjs.org/-/v1/search?text=modelcontextprotocol&size=100",
         "https://raw.githubusercontent.com/punkpeye/awesome-mcp-servers/main/README.md",
+        "https://mcp.so/api/servers?limit=50",
     ]
     for src_url in sources:
         if bl.is_blocked(src_url) or len(found) >= limit:
@@ -272,26 +338,14 @@ def _fetch_from_mcp_registries(limit: int = 80) -> list[tuple[str, str]]:
         req = Request(src_url, headers={"User-Agent": "NomadikSentinelScraper/1.0 (+https://nomadik.site)"})
         try:
             with urlopen(req, timeout=12) as resp:
-                raw = resp.read(600_000).decode("utf-8", errors="ignore")
-            if "registry.npmjs.org" in src_url:
-                data = json.loads(raw)
-                for obj in data.get("objects", []):
-                    links = (obj.get("package") or {}).get("links") or {}
-                    hp = str(links.get("homepage") or "")
-                    dom = normalize_domain(hp)
-                    if dom and dom not in seen and not bl.is_blocked(dom):
-                        seen.add(dom)
-                        found.append((dom, ""))
-                        if len(found) >= limit:
-                            break
-            else:
-                for link in re.findall(r"https?://[a-zA-Z0-9.-]+\.[a-zA-Z]{2,24}(?:/[^\s)\]>\"'`]*)?", raw):
-                    dom = normalize_domain(link)
-                    if dom and dom not in seen and not bl.is_blocked(dom):
-                        seen.add(dom)
-                        found.append((dom, ""))
-                        if len(found) >= limit:
-                            break
+                raw = resp.read(750_000).decode("utf-8", errors="ignore")
+            is_json = "registry.npmjs.org" in src_url or "/api/" in src_url
+            for dom in _extract_domains_from_registry_payload(raw, is_json_endpoint=is_json):
+                if dom not in seen and not bl.is_blocked(dom):
+                    seen.add(dom)
+                    found.append((dom, ""))
+                if len(found) >= limit:
+                    break
         except HTTPError as exc:
             record_http_cooldown(src_url, exc.code, exc.headers.get("Retry-After") if exc.headers else None)
         except Exception:
@@ -306,9 +360,16 @@ def fetch_candidate_domains(db_path: Path = DB_PATH) -> list[tuple[str, str]]:
     seen: set[str] = set()
 
     def add_pair(dom: str, email: str) -> bool:
-        if dom and dom not in seen and dom not in existing and not bl.is_blocked(dom):
-            seen.add(dom)
-            candidates.append((dom, email))
+        clean_dom = normalize_domain(dom)
+        if (
+            clean_dom
+            and not _is_noise_discovery_domain(clean_dom)
+            and clean_dom not in seen
+            and clean_dom not in existing
+            and not bl.is_blocked(clean_dom)
+        ):
+            seen.add(clean_dom)
+            candidates.append((clean_dom, (email or "").strip().lower()))
             return True
         return False
 
@@ -332,13 +393,27 @@ def fetch_candidate_domains(db_path: Path = DB_PATH) -> list[tuple[str, str]]:
 
         shuffled_keywords = list(DISCOVERY_KEYWORDS)
         random.shuffle(shuffled_keywords)
-        if TARGET_PROFILE in {"ai", "ai_saas", "mcp", "saas"}:
+        is_ai_profile = TARGET_PROFILE in {"ai", "ai_saas", "mcp", "saas"}
+        if is_ai_profile:
+            mcp_seeds: list[str] = []
             for dom, email in _fetch_from_mcp_registries(limit=120):
                 if len(candidates) >= target_pool:
                     break
-                add_pair(dom, email)
+                if add_pair(dom, email):
+                    mcp_seeds.append(dom)
+            for base_dom in mcp_seeds[:25]:
+                if len(candidates) >= target_pool:
+                    break
+                parts = base_dom.split(".")
+                if len(parts) >= 2:
+                    apex = ".".join(parts[-2:])
+                    for prefix in ("mcp", "agent"):
+                        sub = f"{prefix}.{apex}"
+                        if len(candidates) >= target_pool:
+                            break
+                        add_pair(sub, "")
 
-        tlds = ("ai", "io", "com", "dev", "app") if TARGET_PROFILE in {"ai", "ai_saas", "mcp", "saas"} else ("com",)
+        tlds = ("ai", "io", "com", "dev", "app") if is_ai_profile else ("com",)
         for kw in shuffled_keywords[:16]:
             if len(candidates) >= target_pool:
                 break
@@ -352,10 +427,10 @@ def fetch_candidate_domains(db_path: Path = DB_PATH) -> list[tuple[str, str]]:
                     add_pair(dom, email)
                 time.sleep(0.4)
 
-    file_records = [] if TARGET_PROFILE in {"ai", "ai_saas", "mcp", "saas"} else _load_from_file(PROSPECTS_FILE)
-    if file_records:
-        random.shuffle(file_records)
-        for dom, email in file_records[:60]:
-            add_pair(dom, email)
+        file_records = [] if is_ai_profile else _load_from_file(PROSPECTS_FILE)
+        if file_records:
+            random.shuffle(file_records)
+            for dom, email in file_records[:60]:
+                add_pair(dom, email)
 
     return candidates

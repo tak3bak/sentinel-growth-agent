@@ -243,6 +243,7 @@ def format_mcp_outreach_context(
     import re as _re
 
     schema_drift_score = 0
+    schema_hash = ""
     schema_drift_flags: list[str] = []
     auth_scoping_flags: list[str] = []
     sandbox_exposure_flags: list[str] = []
@@ -259,6 +260,7 @@ def format_mcp_outreach_context(
 
     if audit is not None:
         schema_drift_score = int(getattr(audit, "schema_drift_score", 0) or 0)
+        schema_hash = str(getattr(audit, "schema_hash", "") or "").strip()
         schema_drift_flags = list(getattr(audit, "schema_drift_flags", None) or [])
         auth_scoping_flags = list(getattr(audit, "auth_scoping_flags", None) or [])
         sandbox_exposure_flags = list(getattr(audit, "sandbox_exposure_flags", None) or [])
@@ -271,7 +273,8 @@ def format_mcp_outreach_context(
                     mcp_summaries.append(cleaned)
 
     categories: list[str] = []
-    joined_bullets = " ".join(b.lower() for b in bullets)
+    joined_bullets = " ".join(str(b).lower() for b in bullets)
+
     if (
         sandbox_exposure_flags
         or any(
@@ -287,20 +290,28 @@ def format_mcp_outreach_context(
         )
     ):
         categories.append("Sandbox & Network Exposure")
+
     if auth_scoping_flags or any(
         kw in joined_bullets
         for kw in ("oauth", "unauthenticated mcp", "scope", "www-authenticate")
     ):
         categories.append("Authentication & Token Scoping")
+
     if schema_drift_flags or schema_drift_score > 0 or any(
         kw in joined_bullets for kw in ("schema", "listchanged")
     ):
         categories.append("Tool Schema Drift")
+
     if not categories:
         if any(kw in joined_bullets for kw in AI_MCP_KEYWORDS):
             categories.append("AI / MCP Endpoint Exposure")
         else:
             categories.append("Perimeter & DNS Posture")
+
+    if schema_drift_score > 0 and not schema_hash and not mcp_summaries:
+        mcp_summaries.append(
+            "MCP server advertises dynamic tool updates (tools.listChanged) without a pinned tool-schema snapshot hash"
+        )
 
     all_flags = list(dict.fromkeys(sandbox_exposure_flags + auth_scoping_flags + schema_drift_flags))
     deduped_summaries = list(dict.fromkeys(mcp_summaries))
@@ -322,6 +333,7 @@ def format_mcp_outreach_context(
         "MCP_FLAGS": ", ".join(all_flags) if all_flags else "none",
     }
 
+
 def _select_briefing_url(bullets: list[str]) -> tuple[str, bool]:
     joined = " ".join(str(b).lower() for b in bullets)
     has_ai_mcp = any(kw in joined for kw in AI_MCP_KEYWORDS)
@@ -338,13 +350,20 @@ def build_brevo_payload(lead, audit=None, domain=None, combined_bullets=None):
     bullets = combined_bullets if combined_bullets is not None else _extract_bullets(audit)
     if not bullets:
         return None
+
+    import re as _re
+
     nl = chr(10)
-    top_bullets = [str(b) for b in bullets[:4]]
+    top_bullets = [
+        _re.sub(r"^\[(?:HIGH|MEDIUM|LOW|INFO|CRITICAL)\]\s*", "", str(b).strip())
+        for b in bullets[:4]
+    ]
     briefing_url, is_ai_mcp = _select_briefing_url(top_bullets)
     mcp_ctx = format_mcp_outreach_context(audit, top_bullets)
     formatted_bullets = (nl + "- ").join([""] + top_bullets).strip()
     first_name = lead.get("first_name") or "there"
     company = lead.get("company") or target_domain
+
     if is_ai_mcp:
         intro_line = (
             f"Perimeter and AI/MCP posture review ({mcp_ctx['MCP_RISK_CATEGORY']}) "
@@ -354,6 +373,7 @@ def build_brevo_payload(lead, audit=None, domain=None, combined_bullets=None):
     else:
         intro_line = f"External DNS and web-security posture review for {target_domain} ({company}) flagged:"
         subject_line = f"{target_domain} - DNS & web-header drift findings"
+
     text_body = nl.join([
         f"Hi {first_name},",
         "",
