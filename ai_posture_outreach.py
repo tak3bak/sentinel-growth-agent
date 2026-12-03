@@ -235,6 +235,14 @@ def _extract_bullets(audit: Any) -> list[str]:
     return []
 
 
+def _audit_val(audit: Any, key: str, default: Any = None) -> Any:
+    if audit is None:
+        return default
+    if isinstance(audit, dict):
+        return audit.get(key, default)
+    return getattr(audit, key, default)
+
+
 def format_mcp_outreach_context(
     audit: Any,
     bullets: list[str],
@@ -259,12 +267,12 @@ def format_mcp_outreach_context(
     }
 
     if audit is not None:
-        schema_drift_score = int(getattr(audit, "schema_drift_score", 0) or 0)
-        schema_hash = str(getattr(audit, "schema_hash", "") or "").strip()
-        schema_drift_flags = list(getattr(audit, "schema_drift_flags", None) or [])
-        auth_scoping_flags = list(getattr(audit, "auth_scoping_flags", None) or [])
-        sandbox_exposure_flags = list(getattr(audit, "sandbox_exposure_flags", None) or [])
-        for f in getattr(audit, "findings", None) or []:
+        schema_drift_score = int(_audit_val(audit, "schema_drift_score", 0) or 0)
+        schema_hash = str(_audit_val(audit, "schema_hash", "") or "").strip()
+        schema_drift_flags = list(_audit_val(audit, "schema_drift_flags", None) or [])
+        auth_scoping_flags = list(_audit_val(audit, "auth_scoping_flags", None) or [])
+        sandbox_exposure_flags = list(_audit_val(audit, "sandbox_exposure_flags", None) or [])
+        for f in _audit_val(audit, "findings", None) or []:
             cat = f.get("category") if isinstance(f, dict) else getattr(f, "category", "")
             summ = f.get("summary") if isinstance(f, dict) else getattr(f, "summary", "")
             if cat in relevant_categories and summ:
