@@ -35,3 +35,5 @@ daemon.log
 *.db-wal
 *.db-shm
 backups/
+*.sqlite-shm
+*.sqlite-wal
