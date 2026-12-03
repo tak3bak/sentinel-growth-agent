@@ -4,7 +4,6 @@ mcp_posture/sandbox_exposure.py
 Detects sandbox and network boundary leaks in MCP manifests and responses:
 local loopback/stdio bridge leakage, internal RFC1918/metadata URIs, and permissive CORS on MCP routes.
 """
-
 from __future__ import annotations
 
 import json
@@ -32,6 +31,24 @@ class SandboxExposureResult:
     highest_severity: str | None = None
 
 
+def _looks_like_mcp_surface(path: str, lower_headers: dict[str, str], payload: Any, raw_text: str) -> bool:
+    if "mcp-session-id" in lower_headers:
+        return True
+    path_lower = (path or "").lower()
+    if path_lower.endswith("/mcp") or path_lower.endswith("/.well-known/oauth-protected-resource"):
+        return True
+    if isinstance(payload, dict):
+        if any(k in payload for k in ("jsonrpc", "capabilities", "tools", "serverInfo", "protocolVersion")):
+            return True
+        result_obj = payload.get("result")
+        if isinstance(result_obj, dict) and any(k in result_obj for k in ("capabilities", "tools", "serverInfo", "protocolVersion")):
+            return True
+    text_sample = (raw_text or "")[:4096].lower()
+    if path_lower.endswith("/sse") and ("event: endpoint" in text_sample or '"jsonrpc"' in text_sample):
+        return True
+    return False
+
+
 def evaluate_sandbox_exposure(
     path: str,
     headers: dict[str, str],
@@ -41,10 +58,10 @@ def evaluate_sandbox_exposure(
     flags: list[str] = []
     summaries: list[str] = []
     severities: list[str] = []
-    lower_headers = {k.lower(): v for k, v in headers.items()}
+    lower_headers = {k.lower(): v for k, v in (headers or {}).items()}
 
-    blob = json.dumps(payload) if isinstance(payload, (dict, list)) else raw_text
-    internal_matches = sorted(set(_INTERNAL_URI_RE.findall(blob or "")))
+    blob = json.dumps(payload) if isinstance(payload, (dict, list)) else (raw_text or "")
+    internal_matches = sorted(set(_INTERNAL_URI_RE.findall(blob)))
     if internal_matches:
         flags.append("internal_network_or_loopback_uri_leaked")
         sample = ", ".join(internal_matches[:3])
@@ -55,7 +72,7 @@ def evaluate_sandbox_exposure(
 
     if isinstance(payload, dict):
         transport = str(payload.get("transport") or "").lower()
-        if transport == "stdio" or "command" in payload and "args" in payload:
+        if transport == "stdio" or ("command" in payload and "args" in payload):
             flags.append("stdio_subprocess_manifest_exposed")
             summaries.append(
                 "Local stdio MCP process configuration (command/args) exposed on public web path"
@@ -63,7 +80,7 @@ def evaluate_sandbox_exposure(
             severities.append("high")
 
     acao = lower_headers.get("access-control-allow-origin", "").strip()
-    if acao and ("mcp" in path or path.endswith("/sse")):
+    if acao and _looks_like_mcp_surface(path, lower_headers, payload, raw_text):
         flags.append("cross_origin_mcp_bridge_exposed")
         summaries.append(
             f"MCP transport endpoint ({path}) exposes Access-Control-Allow-Origin: {acao} to browser contexts"
