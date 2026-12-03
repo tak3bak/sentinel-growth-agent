@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
+import fcntl
 import os
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from sentinel_core.config import BASE_DIR, ENV_PATH, load_env
 
@@ -22,6 +24,30 @@ WARM_REPLY_STEPS = [
     ("warm_clicker_checkin.py", []),
 ]
 
+_LOCK_HANDLE = None
+
+
+def _acquire_singleton_lock() -> None:
+    global _LOCK_HANDLE
+    prefix_tmp = Path(os.environ.get("PREFIX", "/data/data/com.termux/files/usr")) / "tmp"
+    lock_dir = prefix_tmp if prefix_tmp.exists() else Path("/tmp")
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / "nomadik_watch_pipeline.lock"
+
+    handle = open(lock_path, "w", encoding="utf-8")
+    try:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        handle.close()
+        print(f"[*] Another watch_pipeline.py instance holds {lock_path}; exiting.", flush=True)
+        sys.exit(0)
+
+    handle.seek(0)
+    handle.truncate()
+    handle.write(f"{os.getpid()}\n")
+    handle.flush()
+    _LOCK_HANDLE = handle
+
 
 def _run_steps(steps: list[tuple[str, list[str]]], label: str) -> None:
     print(f"\n[*] Triggering {label} at {time.strftime('%Y-%m-%d %H:%M:%S')}", flush=True)
@@ -33,6 +59,7 @@ def _run_steps(steps: list[tuple[str, list[str]]], label: str) -> None:
 
 
 def main() -> None:
+    _acquire_singleton_lock()
     full_interval = int(os.getenv("DAEMON_INTERVAL_SEC", "1800"))
     warm_interval = int(os.getenv("WARM_POLL_SEC", "60"))
     print(

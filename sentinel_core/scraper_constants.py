@@ -5,11 +5,12 @@ from pathlib import Path
 from domain_blocklist import DomainBlocklist
 from .config import load_env as load_dotenv
 
-BLOCKLIST = DomainBlocklist.from_json_file(
-    "config/blocklist.json", db_path="data/scraper_cooldowns.sqlite"
-)
+BASE_DIR = Path(__file__).resolve().parent.parent
 
-BASE_DIR = Path(__file__).resolve().parent
+BLOCKLIST = DomainBlocklist.from_json_file(
+    str(BASE_DIR / "config" / "blocklist.json"),
+    db_path=str(BASE_DIR / "data" / "scraper_cooldowns.sqlite"),
+)
 load_dotenv(BASE_DIR / ".env")
 
 DB_PATH = Path(os.getenv("LEADS_DB_PATH", BASE_DIR / "leads.db"))

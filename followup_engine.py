@@ -21,7 +21,7 @@ DB_PATH = Path(os.getenv("DB_PATH", BASE_DIR / "leads.db"))
 OLLAMA_HOST = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434")
 if not OLLAMA_HOST.startswith(("http://", "https://")):
     OLLAMA_HOST = f"http://{OLLAMA_HOST}"
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:1b")
 SENDER_NAME = os.getenv("SENDER_NAME", "Kalen Vandenbos")
 SENDER_EMAIL = os.getenv("SENDER_EMAIL", "outreach@nomadik.site")
 SENDER_ORG = os.getenv("SENDER_ORG", "Nomadik Security Operations")
