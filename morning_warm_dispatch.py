@@ -52,6 +52,22 @@ TARGETS = [
         "clicks": 10,
         "hook": "If your team has already reviewed the findings and wants ongoing monitoring plus exact fixes without site downtime, Sentinel Core ($99/mo, cancel anytime) covers it cleanly.",
     },
+    {
+        "domain": "evergreenflooring.com",
+        "company": "Evergreen Flooring",
+        "email": "ivan@evergreenflooring.com",
+        "tier": "core",
+        "clicks": 6,
+        "hook": "In plain English, we look at whether outsiders can spoof your company's email address to trick customers or vendors, and whether your website has basic browser protections in place.",
+    },
+    {
+        "domain": "parkerconcrete.com",
+        "company": "Parker Concrete",
+        "email": "receptionist@parkerconcrete.com",
+        "tier": "core",
+        "clicks": 6,
+        "hook": "In plain English, we look at whether outsiders can spoof your company's email address to trick customers or vendors, and whether your website has basic browser protections in place.",
+    },
 ]
 
 
