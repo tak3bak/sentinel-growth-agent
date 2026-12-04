@@ -329,13 +329,19 @@ def stage_dispatch(conn, api_key, live_send=False, db_path=DB_PATH):
             break
         if (rec_tier or "").strip().upper() == "NONE":
             continue
-        if not email or "@" not in email or "." not in email.split("@", 1)[-1]:
+        from recipient_hygiene import check_recipient_email
+
+        bad_email_reason = check_recipient_email(email)
+        if bad_email_reason:
             c.execute(
                 "UPDATE leads SET status = 'SKIPPED_INVALID_EMAIL', updated_at = datetime('now') WHERE domain = ?;",
                 (domain,),
             )
             conn.commit()
-            print(f"  [!] Dispatch skipped for invalid recipient email ({email!r}): {domain}")
+            print(
+                f"  [!] Quarantined recipient email ({bad_email_reason}) "
+                f"{email!r}: {domain}"
+            )
             continue
         if BLOCKLIST.is_blocked(domain) or (email and BLOCKLIST.is_blocked(email)):
             print(f"  [!] Dispatch skipped for blocklisted domain: {domain}")
