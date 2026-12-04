@@ -10,7 +10,7 @@ import sqlite3
 from sentinel_core.db import connect_db
 from datetime import datetime, timezone
 
-DB_PATH = os.path.expanduser("~/projects/sentinel-growth-agent/leads.db")
+DB_PATH = os.path.expanduser("~/projects/nomadik-outreach-engine/leads.db")
 
 GENERIC_PREFIXES = (
     "info@", "support@", "hello@", "sales@", "contact@",
@@ -80,7 +80,7 @@ def score_and_gate_lead(row: dict) -> tuple[int, str, str, str | None]:
     ai_bullets = (row.get("outreach_bullets_json") or "").lower()
     profile = os.getenv("TARGET_PROFILE", "").strip().lower()
     if not profile:
-        env_file = os.path.expanduser("~/projects/sentinel-growth-agent/.env")
+        env_file = os.path.expanduser("~/projects/nomadik-outreach-engine/.env")
         if os.path.exists(env_file):
             for _l in open(env_file, encoding="utf-8"):
                 if _l.strip().startswith("TARGET_PROFILE="):

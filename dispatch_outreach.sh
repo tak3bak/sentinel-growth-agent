@@ -12,7 +12,7 @@ YELLOW='\033[1;33m'
 RED='\033[0;31m'
 NC='\033[0m'
 
-cd "$HOME/projects/sentinel-growth-agent"
+cd "$HOME/projects/nomadik-outreach-engine"
 export PYTHONPATH="src:.:${PYTHONPATH:-}"
 
 echo -e "${BLUE}[*] 1. Checking Brevo API Egress Credentials...${NC}"
