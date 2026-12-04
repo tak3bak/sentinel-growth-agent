@@ -3,7 +3,10 @@ import fcntl
 import os
 import subprocess
 import sys
+import os
 import time
+
+PIPELINE_INTERVAL_SEC = max(60, int(os.getenv('PIPELINE_INTERVAL_SEC', '900')))
 from pathlib import Path
 
 from sentinel_core.config import BASE_DIR, ENV_PATH, load_env
