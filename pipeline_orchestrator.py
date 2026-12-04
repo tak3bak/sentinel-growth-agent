@@ -343,44 +343,41 @@ def stage_dispatch(conn, api_key, live_send=False, db_path=DB_PATH):
 
         brevo_params = _lookup_audit_params(conn, domain, company, contact, recon)
         checkout_url = resolve_checkout_link(email, domain=domain, tier=rec_tier)
-        salutation = f"Hi {contact.split()[0]}," if contact and contact.strip() else "Hello,"
-        if (rec_tier or "").upper() == "EMERGENCY_1499":
-            subject_line = f"Urgent: Public perimeter & AI posture exposure detected on {domain}"
-            hook_line = (
-                f"During a passive external posture check of {domain}, our automated sensors flagged "
-                f"an active exposure ({brevo_params['MCP_RISK_CATEGORY']}) that leaves internal endpoints or credentials reachable."
-            )
-            cta_label = "4-Hour Rapid Remediation & Containment"
-        else:
-            subject_line = f"{domain}: {brevo_params['MCP_RISK_CATEGORY']} & perimeter gap detected"
-            hook_line = (
-                f"During a passive DNS, perimeter, and AI/MCP posture check of {domain}, we detected "
-                f"configuration gaps ({brevo_params['MCP_RISK_CATEGORY']}) that expose {domain} to spoofing "
-                f"or unauthenticated tool/API interaction."
-            )
-            cta_label = "Automated Perimeter & MCP Posture Fix Guide"
+        from outreach_templates import compose_cold_outreach
 
-        body = (
-            f"{salutation}\n\n"
-            f"{hook_line}\n\n"
-            f"Passive scan summary for {domain}:\n{recon}\n\n"
-            f"{cta_label}: {checkout_url}\n\n"
-            f"If you would prefer not to receive security posture notices for {domain}, reply 'opt out' and we will remove your domain immediately.\n\n"
-            f"— Kalen Vandenbos\n"
-            f"Principal Security Architect | Nomadik Security Operations (nomadik.site)"
+        template_key, subject_line, body = compose_cold_outreach(
+            domain=domain,
+            company=company or "",
+            contact=contact or "",
+            recon=recon or "",
+            rec_tier=rec_tier or "CORE",
+            risk_category=brevo_params["MCP_RISK_CATEGORY"],
+            checkout_url=checkout_url,
         )
         if not can_send:
-            print(f"  [DRY-RUN] [{rec_tier}] [{brevo_params['MCP_RISK_CATEGORY']}] {email} -> {domain} ({checkout_url})")
+            print(
+                f"  [DRY-RUN] [{rec_tier}] [{template_key}] "
+                f"[{brevo_params['MCP_RISK_CATEGORY']}] "
+                f"{email} -> {domain} ({checkout_url})"
+            )
             count += 1
         else:
             payload = {
-                "sender": {"name": "Kalen Vandenbos", "email": "outreach@nomadik.site"},
+                "sender": {
+                    "name": "Kalen Vandenbos",
+                    "email": "outreach@nomadik.site",
+                },
                 "to": [{"email": email, "name": contact or company}],
                 "subject": subject_line,
                 "textContent": body,
                 "htmlContent": render_clean_html(body),
                 "params": brevo_params,
-                "tags": ["sentinel-perimeter", "sentinel-mcp-posture", f"target:{domain}"],
+                "tags": [
+                    "sentinel-perimeter",
+                    "sentinel-mcp-posture",
+                    f"target:{domain}",
+                    f"tpl:{template_key}",
+                ],
             }
             req = urllib.request.Request(
                 "https://api.brevo.com/v3/smtp/email",
@@ -392,17 +389,21 @@ def stage_dispatch(conn, api_key, live_send=False, db_path=DB_PATH):
                 },
             )
             try:
-                with urllib.request.urlopen(req, timeout=5) as resp:
+                with urllib.request.urlopen(req, timeout=15) as resp:
                     if resp.status in (200, 201, 202):
                         c.execute(
-                            "UPDATE leads SET status = 'DISPATCHED', dispatched_at = datetime('now'), updated_at = datetime('now') WHERE domain = ?;",
+                            "UPDATE leads SET status = 'DISPATCHED', "
+                            "dispatched_at = datetime('now'), "
+                            "updated_at = datetime('now') WHERE domain = ?;",
                             (domain,),
                         )
                         conn.commit()
-                        print(f"  [+] Sent to {email} (HTTP {resp.status})")
+                        print(f"  [+] Sent [{template_key}] to {email} (HTTP {resp.status})")
                         count += 1
             except urllib.error.HTTPError as e:
                 print(f"  [-] Failed {email}: HTTP {e.code} - {e.read().decode()}")
+            except (urllib.error.URLError, ConnectionResetError, TimeoutError, OSError) as e:
+                print(f"  [-] Transient network error for {email}: {type(e).__name__}: {e}")
 
     print(f"\n[Stage 4/4] Processed: {count} | Mode: {'LIVE' if can_send else 'DRY-RUN'}")
     return count
