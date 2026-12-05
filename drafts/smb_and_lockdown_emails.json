@@ -1,0 +1,39 @@
+{
+  "brand": "Nomadik Security Operations",
+  "product": "Nomadik Security Sentinel",
+  "sender_name": "Kalen Vandenbos",
+  "sender_title": "Founder, Nomadik Security Operations",
+  "sender_email": "support@nomadik.site",
+  "website": "https://nomadik.site",
+  "audit_url": "https://nomadik.site/audit",
+  "sequences": {
+    "smb_sentinel": {
+      "initial": {
+        "subject": "Keeping {{ contact.COMPANY }} online without chasing security alerts",
+        "body": "Hi {{ contact.FIRSTNAME }},\n\nSmall and midsize businesses carry real operational stakes. You hold customer details, payment records, and team data while running systems your business relies on every day—and when a security issue hits, the disruption goes well past your IT setup.\n\nYou shouldn't need an in-house security operations team to stay ahead of it. With Nomadik Security Sentinel from Nomadik Security Operations, continuous security drift watch monitors your modern and AI perimeters, filters out noise, and escalates only when action is needed. When a threat surfaces, we help contain and remove it, guide cleanup and recovery, and support automated remediation for routine issues—with retainer-free response and an immediate 4-hour emergency lockdown when a situation needs fast containment.\n\nIn short, we extend your existing team instead of adding to its workload so you can stay focused on running your business.\n\nStart with a quick look at https://nomadik.site/audit, explore https://nomadik.site, or reply directly to reach us at support@nomadik.site.\n\nBest,\n\nKalen Vandenbos\nFounder, Nomadik Security Operations\nsupport@nomadik.site | https://nomadik.site"
+      },
+      "followup_3_sentence": {
+        "subject": "Quick follow-up on Nomadik Security Sentinel",
+        "body": "Hi {{ contact.FIRSTNAME }},\n\nFollowing up in case my last note got buried while you were running daily operations. Nomadik Security Sentinel from Nomadik Security Operations watches your modern and AI perimeters continuously, filters out alert noise, and pairs automated remediation with retainer-free response and an immediate 4-hour emergency lockdown when fast containment matters. If you want a baseline check without adding to your team's workload, start at https://nomadik.site/audit or reply here and we can keep it quick.\n\nBest,\n\nKalen Vandenbos\nFounder, Nomadik Security Operations\nsupport@nomadik.site | https://nomadik.site"
+      },
+      "breakup_3_sentence": {
+        "subject": "Closing the loop on Nomadik Security Sentinel",
+        "body": "Hi {{ contact.FIRSTNAME }},\n\nI haven't heard back, so I'll close the loop on my side and leave you to running your business without extra inbox clutter. If you ever want continuous drift monitoring, automated remediation, or an immediate 4-hour emergency lockdown option for Nomadik Security Sentinel, you can always run a baseline check at https://nomadik.site/audit or reach Nomadik Security Operations at support@nomadik.site. Wishing your team a smooth, disruption-free run ahead.\n\nBest,\n\nKalen Vandenbos\nFounder, Nomadik Security Operations\nsupport@nomadik.site | https://nomadik.site"
+      }
+    },
+    "emergency_lockdown_4hr": {
+      "initial": {
+        "subject": "Fast containment when something looks wrong at {{ contact.COMPANY }}",
+        "body": "Hi {{ contact.FIRSTNAME }},\n\nWhen a security issue hits a small or midsize business, waiting days for a call back or committing to a long retainer slows down the exact minutes you need to protect customer data, payment flows, and daily operations.\n\nWith Nomadik Security Sentinel from Nomadik Security Operations, our retainer-free 4-hour emergency lockdown is built for immediate containment—isolating affected perimeters, shutting down active exposure, applying automated remediation where applicable, and guiding your recovery so your team isn't guessing under pressure.\n\nIf you ever want a baseline check before trouble starts or need fast help right now, start at https://nomadik.site/audit, visit https://nomadik.site, or reach us directly at support@nomadik.site.\n\nBest,\n\nKalen Vandenbos\nFounder, Nomadik Security Operations\nsupport@nomadik.site | https://nomadik.site"
+      },
+      "followup_3_sentence": {
+        "subject": "Quick follow-up on 4-hour emergency lockdown at {{ contact.COMPANY }}",
+        "body": "Hi {{ contact.FIRSTNAME }},\n\nChecking back in case my note on our 4-hour emergency lockdown got buried while you were running daily operations. When something looks wrong with your customer data, payment flows, or active perimeters, Nomadik Security Sentinel from Nomadik Security Operations gives small and midsize businesses retainer-free containment, automated remediation where applicable, and guided recovery without forcing a long-term contract first. If you want a quick baseline check or fast help when needed, start at https://nomadik.site/audit or reply to reach us at support@nomadik.site.\n\nBest,\n\nKalen Vandenbos\nFounder, Nomadik Security Operations\nsupport@nomadik.site | https://nomadik.site"
+      },
+      "breakup_3_sentence": {
+        "subject": "Closing the loop on 4-hour emergency lockdown at {{ contact.COMPANY }}",
+        "body": "Hi {{ contact.FIRSTNAME }},\n\nI haven't heard back on my note about our 4-hour emergency lockdown, so I'll close the loop here and leave your team to focus on daily operations without extra inbox clutter. Whenever you need retainer-free containment, automated remediation, or guided recovery for Nomadik Security Sentinel, you can start at https://nomadik.site/audit or reach Nomadik Security Operations directly at support@nomadik.site. Wishing {{ contact.COMPANY }} steady, uninterrupted operations ahead.\n\nBest,\n\nKalen Vandenbos\nFounder, Nomadik Security Operations\nsupport@nomadik.site | https://nomadik.site"
+      }
+    }
+  }
+}
