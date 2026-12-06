@@ -376,6 +376,59 @@ class AsyncMcpAiScanner:
             return None
         return None
 
+    @staticmethod
+    def _parse_jsonrpc_body(raw_text: str) -> tuple[Any, str]:
+        text = raw_text
+        if "data:" in text and "jsonrpc" in text:
+            for line in text.splitlines():
+                line_s = line.strip()
+                if line_s.startswith("data:") and "jsonrpc" in line_s:
+                    candidate = line_s[5:].strip()
+                    if candidate.startswith("{"):
+                        text = candidate
+                        break
+            else:
+                match = re.search(r"data:\s*(\{.*\})", text)
+                if match:
+                    text = match.group(1)
+        return _try_parse_json(text), text
+
+    async def _probe_mcp_tools_list(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        headers: dict[str, str],
+    ) -> list[dict[str, Any]]:
+        init_notif = {
+            "jsonrpc": "2.0",
+            "method": "notifications/initialized",
+        }
+        tools_req = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {},
+        }
+        try:
+            await client.post(url, json=init_notif, headers=headers)
+            tools_resp = await client.post(url, json=tools_req, headers=headers)
+        except httpx.HTTPError:
+            return []
+
+        if tools_resp.status_code not in (200, 202):
+            return []
+
+        parsed_tools, _ = self._parse_jsonrpc_body(tools_resp.text)
+        if not isinstance(parsed_tools, dict):
+            return []
+        tools_result = parsed_tools.get("result")
+        if not isinstance(tools_result, dict):
+            return []
+        raw_tools = tools_result.get("tools")
+        if not isinstance(raw_tools, list):
+            return []
+        return [t for t in raw_tools if isinstance(t, dict)]
+
     async def _probe_mcp_initialize(
         self,
         client: httpx.AsyncClient,
@@ -409,19 +462,26 @@ class AsyncMcpAiScanner:
             return [], None
 
         session_id = resp.headers.get("mcp-session-id", "").strip()
-        text = resp.text
-        if "data:" in text and "jsonrpc" in text:
-            match = re.search(r"data:\s*(\{.*\})", text)
-            if match:
-                text = match.group(1)
-
-        parsed = _try_parse_json(text)
+        parsed, text = self._parse_jsonrpc_body(resp.text)
         if isinstance(parsed, dict) and isinstance(parsed.get("result"), dict):
-            result = parsed["result"]
+            result = dict(parsed["result"])
             server_info = result.get("serverInfo", {})
             server_name = server_info.get("name", "unknown-mcp-server")
             proto = result.get("protocolVersion", "unknown")
             session_note = ", session issued" if session_id else ""
+
+            followup_headers = dict(headers)
+            if session_id:
+                followup_headers["Mcp-Session-Id"] = session_id
+
+            listed_tools = await self._probe_mcp_tools_list(client, url, followup_headers)
+            if listed_tools:
+                result["tools"] = listed_tools
+
+            merged_payload = dict(parsed)
+            merged_payload["result"] = result
+            merged_text = json.dumps(merged_payload) if listed_tools else text
+
             out: list[Finding] = [
                 Finding(
                     category="mcp_exposure",
@@ -432,15 +492,31 @@ class AsyncMcpAiScanner:
                         "server_info": server_info,
                         "capabilities": result.get("capabilities", {}),
                         "session_issued": bool(session_id),
+                        "exposed_tool_count": len(listed_tools),
                     },
                 )
             ]
+            if listed_tools:
+                tool_names = [str(t.get("name") or "unnamed") for t in listed_tools[:10]]
+                out.append(
+                    Finding(
+                        category="mcp_exposure",
+                        severity="high",
+                        url=url,
+                        summary=f"Unauthenticated MCP tools/list exposed {len(listed_tools)} tools ({', '.join(tool_names)})",
+                        evidence={
+                            "tool_count": len(listed_tools),
+                            "tool_names": tool_names,
+                        },
+                    )
+                )
+
             bundle = run_mcp_posture_checks(
                 path=path,
                 status_code=resp.status_code,
                 headers=dict(resp.headers),
-                payload=parsed,
-                raw_text=text,
+                payload=merged_payload,
+                raw_text=merged_text,
                 previous_schema_hash=previous_schema_hash,
             )
             out.extend(_bundle_to_findings(url, bundle))
