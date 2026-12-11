@@ -6,6 +6,8 @@ Strictly scoped to sentinel-growth-agent lead acquisition.
 
 from __future__ import annotations
 
+import re
+
 import argparse
 import html
 import json
@@ -107,9 +109,52 @@ def _clean(value: str, default: str) -> str:
 def _to_html(text: str) -> str:
     paragraphs = []
     for block in text.strip().split("\n\n"):
-        lines = [html.escape(line) for line in block.splitlines()]
-        paragraphs.append("<p>" + "<br>".join(lines) + "</p>")
-    return "\n".join(paragraphs)
+        escaped_lines = []
+        for line in block.splitlines():
+            esc = html.escape(line)
+            esc = re.sub(
+                r"(https?://[^\s<]+)",
+                r'<a href="\1" style="color:#C8A96E;text-decoration:underline;word-break:break-all;">\1</a>',
+                esc,
+            )
+            escaped_lines.append(esc)
+        paragraphs.append(
+            '<p style="margin:0 0 14px 0;color:#F5F0E6;font-size:14px;line-height:1.6;">'
+            + "<br>".join(escaped_lines)
+            + "</p>"
+        )
+    body_html = "\n".join(paragraphs)
+    return (
+        '<!DOCTYPE html><html><body style="margin:0;padding:0;background-color:#121417;color:#F5F0E6;'
+        'font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#121417;padding:24px 12px;">'
+        '<tr><td align="center">'
+        '<table role="presentation" width="600" cellpadding="0" cellspacing="0" '
+        'style="max-width:600px;width:100%;background-color:#1B1F26;border:1px solid #2A303C;border-radius:10px;overflow:hidden;">'
+        '<tr><td style="padding:18px 24px;background-color:#16191F;border-bottom:1px solid #2A303C;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
+        '<td width="38" valign="middle">'
+        '<img src="https://nomadik.site/nomadik_logo_1200x1200.png" width="30" height="30" alt="Nomadik" '
+        'style="display:block;border:1px solid #C8A96E;border-radius:4px;" />'
+        '</td>'
+        '<td valign="middle" style="padding-left:10px;">'
+        '<div style="font-size:13px;font-weight:700;letter-spacing:0.08em;color:#F5F0E6;">NOMADIK</div>'
+        '<div style="font-family:monospace;font-size:10px;letter-spacing:0.14em;color:#C8A96E;text-transform:uppercase;">SECURITY OPERATIONS // ᛉ × ᚱ</div>'
+        '</td>'
+        '<td align="right" valign="middle" style="font-family:monospace;font-size:11px;color:#8E96A4;">'
+        '<a href="https://nomadik.site/#packages" style="color:#C8A96E;text-decoration:none;">PACKAGES &rarr;</a>'
+        '</td>'
+        '</tr></table>'
+        '</td></tr>'
+        f'<tr><td style="padding:24px 24px 12px 24px;">\n{body_html}\n</td></tr>'
+        '<tr><td style="padding:14px 24px;background-color:#16191F;border-top:1px solid #2A303C;'
+        'font-family:monospace;font-size:11px;color:#8E96A4;">'
+        'NOMADIK SECURITY OPERATIONS &bull; Principal Architect: Kalen Vandenbos &bull; '
+        '<a href="https://nomadik.site" style="color:#C8A96E;text-decoration:none;">nomadik.site</a>'
+        '</td></tr>'
+        '</table></td></tr></table></body></html>'
+    )
+
 
 
 def render_template(

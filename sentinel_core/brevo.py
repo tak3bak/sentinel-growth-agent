@@ -11,13 +11,47 @@ from .db import connect_db
 
 def render_clean_html(text_body: str) -> str:
     escaped = html_lib.escape(text_body)
-    linked = re.sub(r"(https?://[^\s<]+)", r'<a href="\1">\1</a>', escaped)
-    paras = [f"<p>{b.strip().replace(chr(10), '<br>')}</p>" for b in linked.split("\n\n") if b.strip()]
-    return (
-        '<html><body style="font-family:sans-serif;font-size:14px;line-height:1.5;color:#111;">'
-        + "".join(paras)
-        + "</body></html>"
+    linked = re.sub(
+        r"(https?://[^\s<]+)",
+        r'<a href="\1" style="color:#C8A96E;text-decoration:underline;word-break:break-all;">\1</a>',
+        escaped,
     )
+    paras = [
+        f'<p style="margin:0 0 14px 0;color:#F5F0E6;font-size:14px;line-height:1.6;">{b.strip().replace(chr(10), "<br>")}</p>'
+        for b in linked.split("\n\n")
+        if b.strip()
+    ]
+    body_html = "".join(paras)
+    return (
+        '<!DOCTYPE html><html><body style="margin:0;padding:0;background-color:#121417;color:#F5F0E6;'
+        'font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#121417;padding:24px 12px;">'
+        '<tr><td align="center">'
+        '<table role="presentation" width="600" cellpadding="0" cellspacing="0" '
+        'style="max-width:600px;width:100%;background-color:#1B1F26;border:1px solid #2A303C;border-radius:10px;overflow:hidden;">'
+        '<tr><td style="padding:18px 24px;background-color:#16191F;border-bottom:1px solid #2A303C;">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr>'
+        '<td width="38" valign="middle">'
+        '<img src="https://nomadik.site/nomadik_logo_1200x1200.png" width="30" height="30" alt="Nomadik" '
+        'style="display:block;border:1px solid #C8A96E;border-radius:4px;" />'
+        '</td>'
+        '<td valign="middle" style="padding-left:10px;">'
+        '<div style="font-size:13px;font-weight:700;letter-spacing:0.08em;color:#F5F0E6;">NOMADIK</div>'
+        '<div style="font-family:monospace;font-size:10px;letter-spacing:0.14em;color:#C8A96E;text-transform:uppercase;">SECURITY OPERATIONS // ᛉ × ᚱ</div>'
+        '</td>'
+        '<td align="right" valign="middle" style="font-family:monospace;font-size:11px;color:#8E96A4;">'
+        '<a href="https://nomadik.site/audit/" style="color:#C8A96E;text-decoration:none;">LIVE AUDIT &rarr;</a>'
+        '</td>'
+        '</tr></table>'
+        '</td></tr>'
+        f'<tr><td style="padding:24px 24px 12px 24px;">{body_html}</td></tr>'
+        '<tr><td style="padding:14px 24px;background-color:#16191F;border-top:1px solid #2A303C;'
+        'font-family:monospace;font-size:11px;color:#8E96A4;">'
+        'NOMADIK SECURITY OPERATIONS &bull; <a href="https://nomadik.site" style="color:#C8A96E;text-decoration:none;">nomadik.site</a>'
+        '</td></tr>'
+        '</table></td></tr></table></body></html>'
+    )
+
 
 
 def check_daily_quota(

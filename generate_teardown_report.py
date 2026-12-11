@@ -268,16 +268,17 @@ def build_html_report(
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>72-Hour Exposure &amp; AI Posture Teardown — {e(company)} ({e(domain)})</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' fill='%23121417'/%3E%3Cpath d='M50 14V86M50 38L26 14M50 38L74 14M50 38L72 56L50 74M50 64L74 86' stroke='%23FFFFFF' stroke-width='7' stroke-linecap='square' stroke-linejoin='miter' fill='none'/%3E%3C/svg%3E" />
   <style>
     :root {{
-      --bg: #0b0f17;
-      --panel: #121826;
-      --panel-2: #182133;
-      --text: #eef2f7;
-      --muted: #9aa7bd;
-      --accent: #38bdf8;
-      --ok: #22c55e;
-      --border: #263248;
+      --bg: #121417;
+      --panel: #1B1F26;
+      --panel-2: #16191F;
+      --text: #F5F0E6;
+      --muted: #8E96A4;
+      --accent: #C8A96E;
+      --ok: #4ADE80;
+      --border: #2A303C;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }}

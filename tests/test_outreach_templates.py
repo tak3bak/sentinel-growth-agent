@@ -29,7 +29,8 @@ def test_all_templates_render_with_required_fields(template_key: str) -> None:
     assert payload["sender"]["email"] == SENDER_EMAIL
     assert "Northstar AI" in subject or "northstar.example" in subject
     assert "https://nomadik.site/audit" in str(payload["textContent"])
-    assert "<p>" in str(payload["htmlContent"])
+    assert "<p" in str(payload["htmlContent"])
+    assert "#121417" in str(payload["htmlContent"])
     assert template_key in payload["tags"]
 
 
