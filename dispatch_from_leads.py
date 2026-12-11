@@ -25,6 +25,7 @@ from load_email_drafts import (  # noqa: E402
 )
 
 DEFAULT_DB_PATH = ENGINE_DIR / "leads.db"
+GENERIC_COMPANY_NAMES = {"my site", "home", "contact", "contact us", "welcome", "index"}
 
 
 class BatchDispatchError(Exception):
@@ -86,6 +87,20 @@ def _ensure_outreach_log_table(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+def _count_stage_sent_today(conn: sqlite3.Connection, stage: str) -> int:
+    row = conn.execute(
+        """
+        SELECT COUNT(*)
+        FROM sentinel_draft_dispatches
+        WHERE stage_name = ?
+          AND mode = 'live'
+          AND date(created_at) = date('now')
+        """,
+        (stage,),
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
 def _fetch_already_dispatched(
     conn: sqlite3.Connection,
     sequence: str,
@@ -110,12 +125,23 @@ def _fetch_already_dispatched(
     return seen_rowids, seen_emails
 
 
+def _clean_company(raw_company: str) -> str:
+    cleaned = raw_company.strip()
+    if cleaned.lower().startswith("contact "):
+        cleaned = cleaned[8:].strip()
+    if cleaned.lower() in GENERIC_COMPANY_NAMES:
+        return ""
+    return cleaned
+
+
 def fetch_candidate_leads(
     db_path: Path | str,
     sequence: str,
     stage: str,
     limit: int = 10,
     status_filter: str | None = None,
+    min_age_days: int = 0,
+    max_age_days: int = 0,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Query candidate leads from SQLite, skipping rows already in sentinel_draft_dispatches."""
     path = Path(db_path).expanduser()
@@ -147,6 +173,9 @@ def fetch_candidate_leads(
         status_col = _pick_first_column(
             cols, ("status", "outreach_status", "state")
         )
+        age_col = _pick_first_column(
+            cols, ("dispatched_at", "last_contacted_at", "updated_at")
+        )
 
         seen_rowids, seen_emails = _fetch_already_dispatched(
             conn=conn,
@@ -172,6 +201,17 @@ def fetch_candidate_leads(
         if status_filter and status_col:
             sql += f" AND {status_col} = ?"
             params.append(status_filter)
+
+        if stage == "initial" and "dispatched_at" in cols:
+            sql += " AND (dispatched_at IS NULL OR TRIM(dispatched_at) = '')"
+
+        if min_age_days > 0 and age_col:
+            sql += f" AND {age_col} IS NOT NULL AND datetime({age_col}) <= datetime('now', ?)"
+            params.append(f"-{int(min_age_days)} days")
+
+        if max_age_days > 0 and age_col:
+            sql += f" AND {age_col} IS NOT NULL AND datetime({age_col}) >= datetime('now', ?)"
+            params.append(f"-{int(max_age_days)} days")
 
         sql += (
             " ORDER BY COALESCE(lead_score, 0) DESC, rowid ASC"
@@ -207,7 +247,7 @@ def fetch_candidate_leads(
                     "rowid": rowid,
                     "email": email,
                     "first_name": first_name,
-                    "company": str(r["_company"] or "").strip(),
+                    "company": _clean_company(str(r["_company"] or "")),
                     "domain": raw_domain,
                     "status": str(r["_status"] or "").strip(),
                 }
@@ -220,6 +260,9 @@ def fetch_candidate_leads(
             "company_col": company_col,
             "domain_col": domain_col,
             "status_col": status_col,
+            "age_col": age_col,
+            "min_age_days": min_age_days,
+            "max_age_days": max_age_days,
             "skipped_already_dispatched": skipped_already_dispatched,
         }
         return leads, mapping
@@ -234,20 +277,58 @@ def run_batch(
     stage: str,
     limit: int,
     status_filter: str | None,
+    min_age_days: int,
+    max_age_days: int,
+    max_per_day: int,
     live: bool,
     mark_sent: bool,
 ) -> dict[str, Any]:
     """Run batch dry-run or live dispatch over un-dispatched candidate leads."""
     drafts_data = load_email_drafts(drafts_path)
+    path = Path(db_path).expanduser()
+
+    conn_check = sqlite3.connect(str(path))
+    try:
+        _ensure_outreach_log_table(conn_check)
+        sent_today = _count_stage_sent_today(conn_check, stage)
+    finally:
+        conn_check.close()
+
+    effective_limit = max(0, int(limit))
+    if max_per_day > 0:
+        remaining_today = max(0, int(max_per_day) - sent_today)
+        if live and remaining_today == 0:
+            return {
+                "db_path": str(path),
+                "sequence": sequence,
+                "stage": stage,
+                "mode": "live",
+                "summary": {
+                    "fetched": 0,
+                    "sent_today": sent_today,
+                    "max_per_day": max_per_day,
+                    "sent": 0,
+                    "errors": 0,
+                    "note": f"Daily cap reached for stage '{stage}' ({sent_today}/{max_per_day}).",
+                },
+                "results": [],
+            }
+        if live:
+            effective_limit = min(effective_limit, remaining_today)
+
     leads, mapping = fetch_candidate_leads(
-        db_path=db_path,
+        db_path=path,
         sequence=sequence,
         stage=stage,
-        limit=limit,
+        limit=max(1, effective_limit),
         status_filter=status_filter,
+        min_age_days=min_age_days,
+        max_age_days=max_age_days,
     )
+    if effective_limit == 0:
+        leads = []
 
-    conn = sqlite3.connect(str(Path(db_path).expanduser()))
+    conn = sqlite3.connect(str(path))
     try:
         conn.execute("PRAGMA busy_timeout=30000;")
         _ensure_outreach_log_table(conn)
@@ -292,12 +373,13 @@ def run_batch(
                         ),
                     )
                     if mark_sent and status_col:
+                        new_status = "FOLLOWUP_SENT" if stage != "initial" else "DISPATCHED"
                         set_clauses = [f"{status_col} = ?"]
-                        update_params: list[Any] = ["DISPATCHED"]
+                        update_params: list[Any] = [new_status]
                         if "last_contacted_at" in cols:
                             set_clauses.append("last_contacted_at = ?")
                             update_params.append(now_iso)
-                        if "dispatched_at" in cols:
+                        if stage == "initial" and "dispatched_at" in cols:
                             set_clauses.append("dispatched_at = ?")
                             update_params.append(now_iso)
                         if "updated_at" in cols:
@@ -340,7 +422,7 @@ def run_batch(
                 )
 
         return {
-            "db_path": str(Path(db_path).expanduser()),
+            "db_path": str(path),
             "column_mapping": mapping,
             "sequence": sequence,
             "stage": stage,
@@ -348,6 +430,8 @@ def run_batch(
             "mark_sent_enabled": bool(live and mark_sent and status_col),
             "summary": {
                 "fetched": len(leads),
+                "sent_today_prior": sent_today,
+                "max_per_day": max_per_day,
                 "skipped_already_dispatched": mapping["skipped_already_dispatched"],
                 "dry_run": dry_count,
                 "sent": sent_count,
@@ -379,11 +463,29 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--limit", type=int, default=10, help="Max un-dispatched leads to process in one batch")
     parser.add_argument("--status", default=None, help="Optional exact status value filter if status column exists")
+    parser.add_argument(
+        "--min-age-days",
+        type=int,
+        default=0,
+        help="Only include leads whose dispatched_at/last_contacted_at is at least N days old",
+    )
+    parser.add_argument(
+        "--max-age-days",
+        type=int,
+        default=0,
+        help="Only include leads whose dispatched_at/last_contacted_at is at most N days old",
+    )
+    parser.add_argument(
+        "--max-per-day",
+        type=int,
+        default=10,
+        help="Enforce a hard daily cap per stage in sentinel_draft_dispatches (0 disables)",
+    )
     parser.add_argument("--live", action="store_true", help="Send live emails via Brevo API (default is dry-run)")
     parser.add_argument(
         "--mark-sent",
         action="store_true",
-        help="With --live, update status column to DISPATCHED for sent leads",
+        help="With --live, update status column to DISPATCHED (or FOLLOWUP_SENT for follow-ups)",
     )
     return parser
 
@@ -400,6 +502,9 @@ def main() -> int:
             stage=args.stage,
             limit=args.limit,
             status_filter=args.status,
+            min_age_days=args.min_age_days,
+            max_age_days=args.max_age_days,
+            max_per_day=args.max_per_day,
             live=args.live,
             mark_sent=args.mark_sent,
         )
