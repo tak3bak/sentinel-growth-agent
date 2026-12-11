@@ -56,6 +56,7 @@ def build_brevo_payload(
     stage: str,
     first_name: str | None = None,
     company: str | None = None,
+    domain: str | None = None,
     sender_name: str = DEFAULT_SENDER_NAME,
     sender_email: str = DEFAULT_SENDER_EMAIL,
     drafts_path: Path | str = DEFAULT_DRAFTS_PATH,
@@ -66,11 +67,16 @@ def build_brevo_payload(
     if not clean_to or "@" not in clean_to:
         raise BrevoDispatchError(f"Invalid recipient email: '{to_email}'")
 
+    inferred_domain = (domain or "").strip().lower()
+    if not inferred_domain and "@" in clean_to:
+        inferred_domain = clean_to.split("@", 1)[1].strip().lower()
+
     rendered = get_rendered_email(
         sequence=sequence,
         stage=stage,
         first_name=first_name,
         company=company,
+        domain=inferred_domain,
         drafts_path=drafts_path,
         data=drafts_data,
     )
@@ -100,6 +106,7 @@ def send_draft_via_brevo(
     stage: str,
     first_name: str | None = None,
     company: str | None = None,
+    domain: str | None = None,
     api_key: str | None = None,
     sender_name: str = DEFAULT_SENDER_NAME,
     sender_email: str = DEFAULT_SENDER_EMAIL,
@@ -115,6 +122,7 @@ def send_draft_via_brevo(
         stage=stage,
         first_name=first_name,
         company=company,
+        domain=domain,
         sender_name=sender_name,
         sender_email=sender_email,
         drafts_path=drafts_path,
@@ -182,6 +190,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--to", required=True, help="Recipient email address")
     parser.add_argument("--first-name", default="", help="Contact first name")
     parser.add_argument("--company", default="", help="Contact company name")
+    parser.add_argument("--domain", default="", help="Contact target domain")
     parser.add_argument(
         "--sequence",
         choices=list(EXPECTED_SEQUENCES),
@@ -219,6 +228,7 @@ def main() -> int:
             stage=args.stage,
             first_name=args.first_name or None,
             company=args.company or None,
+            domain=args.domain or None,
             drafts_data=drafts_data,
             dry_run=not args.live,
         )

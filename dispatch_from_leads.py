@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Batch-dispatch Nomadik Security Sentinel drafts from leads.db via Brevo."""
+"""Batch-dispatch Nomadik Security Sentinel email drafts from SQLite leads.db."""
 
 from __future__ import annotations
 
@@ -15,10 +15,7 @@ ENGINE_DIR = Path.home() / "projects" / "nomadik-outreach-engine"
 if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
-from brevo_draft_dispatcher import (  # noqa: E402
-    BrevoDispatchError,
-    send_draft_via_brevo,
-)
+from brevo_draft_dispatcher import BrevoDispatchError, send_draft_via_brevo  # noqa: E402
 from load_email_drafts import (  # noqa: E402
     DEFAULT_DRAFTS_PATH,
     EmailDraftError,
@@ -31,40 +28,46 @@ DEFAULT_DB_PATH = ENGINE_DIR / "leads.db"
 
 
 class BatchDispatchError(Exception):
-    """Raised when leads.db schema or batch execution fails."""
+    """Raised when leads.db is missing or lacks required schema columns."""
 
 
 def _detect_leads_table(conn: sqlite3.Connection) -> str:
-    """Return 'leads' table name if present."""
     row = conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='leads'"
     ).fetchone()
-    if not row:
-        raise BatchDispatchError("Table 'leads' not found in leads.db.")
-    return "leads"
+    if row:
+        return "leads"
+
+    tables = [
+        r[0]
+        for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+        ).fetchall()
+    ]
+    if not tables:
+        raise BatchDispatchError("No tables found in SQLite database.")
+    return str(tables[0])
 
 
 def _get_columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    """Return set of column names for the given table."""
     rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
     return {str(r[1]) for r in rows}
 
 
 def _pick_first_column(columns: set[str], candidates: tuple[str, ...]) -> str | None:
-    """Return the first matching column name from candidates."""
-    for col in candidates:
-        if col in columns:
-            return col
+    lower_map = {c.lower(): c for c in columns}
+    for cand in candidates:
+        if cand.lower() in lower_map:
+            return lower_map[cand.lower()]
     return None
 
 
 def _ensure_outreach_log_table(conn: sqlite3.Connection) -> None:
-    """Create a lightweight audit log table if not already present."""
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS sentinel_draft_dispatches (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
-            lead_rowid INTEGER,
+            lead_rowid INTEGER NOT NULL,
             email TEXT NOT NULL,
             sequence_name TEXT NOT NULL,
             stage_name TEXT NOT NULL,
@@ -72,6 +75,12 @@ def _ensure_outreach_log_table(conn: sqlite3.Connection) -> None:
             status_code INTEGER,
             created_at TEXT NOT NULL
         )
+        """
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_sentinel_dispatches_seq_stage
+        ON sentinel_draft_dispatches (sequence_name, stage_name, email)
         """
     )
     conn.commit()
@@ -82,29 +91,22 @@ def _fetch_already_dispatched(
     sequence: str,
     stage: str,
 ) -> tuple[set[int], set[str]]:
-    """Return rowids and normalized emails already logged for sequence + stage."""
     rows = conn.execute(
         """
         SELECT lead_rowid, email
         FROM sentinel_draft_dispatches
-        WHERE sequence_name = ? AND stage_name = ?
+        WHERE sequence_name = ? AND stage_name = ? AND mode = 'live'
         """,
         (sequence, stage),
     ).fetchall()
-
     seen_rowids: set[int] = set()
     seen_emails: set[str] = set()
-    for row in rows:
-        lead_rowid = row[0]
-        email_val = row[1]
-        if lead_rowid is not None:
-            try:
-                seen_rowids.add(int(lead_rowid))
-            except (TypeError, ValueError):
-                pass
+    for r in rows:
+        if r[0] is not None:
+            seen_rowids.add(int(r[0]))
+        email_val = r[1]
         if isinstance(email_val, str) and email_val.strip():
             seen_emails.add(email_val.strip().lower())
-
     return seen_rowids, seen_emails
 
 
@@ -141,6 +143,7 @@ def fetch_candidate_leads(
         company_col = _pick_first_column(
             cols, ("company", "company_name", "organization", "org", "domain")
         )
+        domain_col = _pick_first_column(cols, ("domain", "website", "host"))
         status_col = _pick_first_column(
             cols, ("status", "outreach_status", "state")
         )
@@ -156,6 +159,7 @@ def fetch_candidate_leads(
             f"{email_col} AS _email",
             f"{name_col} AS _name" if name_col else "'' AS _name",
             f"{company_col} AS _company" if company_col else "'' AS _company",
+            f"{domain_col} AS _domain" if domain_col else "'' AS _domain",
             f"{status_col} AS _status" if status_col else "'' AS _status",
         ]
 
@@ -169,7 +173,11 @@ def fetch_candidate_leads(
             sql += f" AND {status_col} = ?"
             params.append(status_filter)
 
-        sql += " ORDER BY rowid ASC"
+        sql += (
+            " ORDER BY COALESCE(lead_score, 0) DESC, rowid ASC"
+            if "lead_score" in cols
+            else " ORDER BY rowid ASC"
+        )
         rows = conn.execute(sql, params).fetchall()
 
         max_leads = max(1, int(limit))
@@ -190,12 +198,17 @@ def fetch_candidate_leads(
 
             raw_name = str(r["_name"] or "").strip()
             first_name = raw_name.split()[0] if raw_name else ""
+            raw_domain = str(r["_domain"] or "").strip().lower()
+            if not raw_domain and "@" in norm_email:
+                raw_domain = norm_email.split("@", 1)[1].strip()
+
             leads.append(
                 {
                     "rowid": rowid,
                     "email": email,
                     "first_name": first_name,
                     "company": str(r["_company"] or "").strip(),
+                    "domain": raw_domain,
                     "status": str(r["_status"] or "").strip(),
                 }
             )
@@ -205,6 +218,7 @@ def fetch_candidate_leads(
             "email_col": email_col,
             "name_col": name_col,
             "company_col": company_col,
+            "domain_col": domain_col,
             "status_col": status_col,
             "skipped_already_dispatched": skipped_already_dispatched,
         }
@@ -235,7 +249,9 @@ def run_batch(
 
     conn = sqlite3.connect(str(Path(db_path).expanduser()))
     try:
+        conn.execute("PRAGMA busy_timeout=30000;")
         _ensure_outreach_log_table(conn)
+        cols = _get_columns(conn, str(mapping["table"]))
         now_iso = datetime.now(timezone.utc).isoformat()
         results: list[dict[str, Any]] = []
         sent_count = 0
@@ -253,6 +269,7 @@ def run_batch(
                     stage=stage,
                     first_name=lead["first_name"] or None,
                     company=lead["company"] or None,
+                    domain=lead["domain"] or None,
                     drafts_data=drafts_data,
                     dry_run=not live,
                 )
@@ -262,7 +279,7 @@ def run_batch(
                     conn.execute(
                         """
                         INSERT INTO sentinel_draft_dispatches
-                        (lead_rowid, email, sequence_name, stage_name, mode, status_code, created_at)
+                            (lead_rowid, email, sequence_name, stage_name, mode, status_code, created_at)
                         VALUES (?, ?, ?, ?, 'live', ?, ?)
                         """,
                         (
@@ -275,9 +292,21 @@ def run_batch(
                         ),
                     )
                     if mark_sent and status_col:
+                        set_clauses = [f"{status_col} = ?"]
+                        update_params: list[Any] = ["DISPATCHED"]
+                        if "last_contacted_at" in cols:
+                            set_clauses.append("last_contacted_at = ?")
+                            update_params.append(now_iso)
+                        if "dispatched_at" in cols:
+                            set_clauses.append("dispatched_at = ?")
+                            update_params.append(now_iso)
+                        if "updated_at" in cols:
+                            set_clauses.append("updated_at = ?")
+                            update_params.append(now_iso)
+                        update_params.append(lead["rowid"])
                         conn.execute(
-                            f"UPDATE {table} SET {status_col} = ? WHERE rowid = ?",
-                            ("DISPATCHED", lead["rowid"]),
+                            f"UPDATE {table} SET {', '.join(set_clauses)} WHERE rowid = ?",
+                            update_params,
                         )
                     conn.commit()
                     results.append(
@@ -296,6 +325,7 @@ def run_batch(
                             "email": lead["email"],
                             "status": "dry_run",
                             "subject": res["payload"]["subject"],
+                            "body": res["payload"]["textContent"],
                         }
                     )
             except (EmailDraftError, BrevoDispatchError) as exc:
@@ -318,9 +348,7 @@ def run_batch(
             "mark_sent_enabled": bool(live and mark_sent and status_col),
             "summary": {
                 "fetched": len(leads),
-                "skipped_already_dispatched": int(
-                    mapping.get("skipped_already_dispatched") or 0
-                ),
+                "skipped_already_dispatched": mapping["skipped_already_dispatched"],
                 "dry_run": dry_count,
                 "sent": sent_count,
                 "errors": error_count,
@@ -335,16 +363,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Batch-dispatch Nomadik Security Sentinel drafts from leads.db."
     )
-    parser.add_argument(
-        "--db",
-        default=str(DEFAULT_DB_PATH),
-        help="Path to SQLite leads database",
-    )
-    parser.add_argument(
-        "--file",
-        default=str(DEFAULT_DRAFTS_PATH),
-        help="Path to smb_and_lockdown_emails.json",
-    )
+    parser.add_argument("--db", default=str(DEFAULT_DB_PATH), help="Path to SQLite leads database")
+    parser.add_argument("--file", default=str(DEFAULT_DRAFTS_PATH), help="Path to smb_and_lockdown_emails.json")
     parser.add_argument(
         "--sequence",
         choices=list(EXPECTED_SEQUENCES),
@@ -357,22 +377,9 @@ def _build_parser() -> argparse.ArgumentParser:
         default="initial",
         help="Sequence stage to render",
     )
-    parser.add_argument(
-        "--limit",
-        type=int,
-        default=5,
-        help="Max un-dispatched leads to process in one batch",
-    )
-    parser.add_argument(
-        "--status",
-        default="",
-        help="Optional exact status value filter if status column exists",
-    )
-    parser.add_argument(
-        "--live",
-        action="store_true",
-        help="Send live emails via Brevo API (default is dry-run)",
-    )
+    parser.add_argument("--limit", type=int, default=10, help="Max un-dispatched leads to process in one batch")
+    parser.add_argument("--status", default=None, help="Optional exact status value filter if status column exists")
+    parser.add_argument("--live", action="store_true", help="Send live emails via Brevo API (default is dry-run)")
     parser.add_argument(
         "--mark-sent",
         action="store_true",
@@ -392,11 +399,11 @@ def main() -> int:
             sequence=args.sequence,
             stage=args.stage,
             limit=args.limit,
-            status_filter=args.status.strip() or None,
+            status_filter=args.status,
             live=args.live,
             mark_sent=args.mark_sent,
         )
-    except (BatchDispatchError, EmailDraftError) as exc:
+    except (BatchDispatchError, EmailDraftError, BrevoDispatchError) as exc:
         print(f"ERROR: {exc}")
         return 1
 

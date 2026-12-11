@@ -70,10 +70,12 @@ def _render_template_text(
     template: str,
     first_name: str | None = None,
     company: str | None = None,
+    domain: str | None = None,
 ) -> str:
     """Replace Brevo-style contact tokens cleanly with sensible fallbacks."""
     clean_first = (first_name or "").strip()
     clean_company = (company or "").strip()
+    clean_domain = (domain or "").strip().lower()
 
     rendered = template
     if clean_first:
@@ -88,6 +90,15 @@ def _render_template_text(
         rendered = rendered.replace(" at {{ contact.COMPANY }}", "")
         rendered = rendered.replace("{{ contact.COMPANY }}", "your business")
 
+    if clean_domain:
+        rendered = rendered.replace("{{ contact.DOMAIN }}", clean_domain)
+    else:
+        rendered = rendered.replace("/?target={{ contact.DOMAIN }}&tier=core", "")
+        rendered = rendered.replace("/?target={{ contact.DOMAIN }}&tier=emergency_1499", "")
+        rendered = rendered.replace("?target={{ contact.DOMAIN }}&tier=core", "")
+        rendered = rendered.replace("?target={{ contact.DOMAIN }}&tier=emergency_1499", "")
+        rendered = rendered.replace("{{ contact.DOMAIN }}", "your domain")
+
     return rendered
 
 
@@ -96,6 +107,7 @@ def get_rendered_email(
     stage: str,
     first_name: str | None = None,
     company: str | None = None,
+    domain: str | None = None,
     drafts_path: Path | str = DEFAULT_DRAFTS_PATH,
     data: dict[str, Any] | None = None,
 ) -> dict[str, str]:
@@ -121,10 +133,16 @@ def get_rendered_email(
         "sequence": sequence,
         "stage": stage,
         "subject": _render_template_text(
-            raw_stage["subject"], first_name=first_name, company=company
+            raw_stage["subject"],
+            first_name=first_name,
+            company=company,
+            domain=domain,
         ),
         "body": _render_template_text(
-            raw_stage["body"], first_name=first_name, company=company
+            raw_stage["body"],
+            first_name=first_name,
+            company=company,
+            domain=domain,
         ),
     }
 
@@ -161,6 +179,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Sample contact company for preview",
     )
     parser.add_argument(
+        "--domain",
+        default="summitpeaklogistics.com",
+        help="Sample contact domain for preview",
+    )
+    parser.add_argument(
         "--list-all",
         action="store_true",
         help="Print all available sequence and stage combinations",
@@ -185,6 +208,7 @@ def main() -> int:
             stage=args.stage,
             first_name=args.first_name,
             company=args.company,
+            domain=args.domain,
             data=payload,
         )
     except EmailDraftError as exc:
