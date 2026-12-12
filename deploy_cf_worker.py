@@ -7,6 +7,7 @@ load_env()
 API = "https://api.cloudflare.com/client/v4"
 TOK = os.environ["CF_TOK"].strip()
 ENV_PATH = Path(__file__).resolve().parent / ".env"
+FORWARD_DEST = os.getenv("REPLY_FORWARD_TO", "tak3bak@gmail.com").strip()
 
 
 def cf(method, path, body=None, ctype="application/json"):
@@ -36,24 +37,35 @@ print(f"[+] KV Namespace NOMADIK_REPLIES: {kv_id}")
 
 sync_tok = secrets.token_hex(24)
 
-worker_js = '''export default {
-  async email(m, env) {
+worker_js = f'''export default {{
+  async email(m, env) {{
     const s = (m.from || "").trim().toLowerCase();
-    const subj = (m.headers.get("subject") || "").toLowerCase();
+    const rawSubj = (m.headers.get("subject") || "").trim();
+    const subj = rawSubj.toLowerCase();
     const auto = (m.headers.get("auto-submitted") || "no").toLowerCase();
-    if (s.includes("@") && !s.endsWith("@nomadik.site") && auto === "no" && !subj.includes("out of office") && !subj.includes("undeliverable")) {
-      await env.REPLIES_KV.put(`reply:${s}`, JSON.stringify({ from: s, ts: new Date().toISOString() }), { expirationTtl: 2592000 });
-    }
-    await m.forward("kalen.vandenbos@gmail.com");
-  },
-  async fetch(req, env) {
-    if (!env.SYNC_TOKEN || req.headers.get("Authorization") !== `Bearer ${env.SYNC_TOKEN}`) {
-      return new Response('{"error":"Unauthorized"}', { status: 401 });
-    }
-    const list = await env.REPLIES_KV.list({ prefix: "reply:" });
-    return new Response(JSON.stringify({ senders: list.keys.map(k => k.name.slice(6)) }), { status: 200 });
-  }
-};'''
+    if (
+      s.includes("@") &&
+      !s.endsWith("@nomadik.site") &&
+      auto === "no" &&
+      !subj.includes("out of office") &&
+      !subj.includes("undeliverable")
+    ) {{
+      await env.REPLIES_KV.put(
+        `reply:${{s}}`,
+        JSON.stringify({{ from: s, to: m.to || "", subject: rawSubj.slice(0, 140), ts: new Date().toISOString() }}),
+        {{ expirationTtl: 2592000 }}
+      );
+    }}
+    await m.forward("{FORWARD_DEST}");
+  }},
+  async fetch(req, env) {{
+    if (!env.SYNC_TOKEN || req.headers.get("Authorization") !== `Bearer ${{env.SYNC_TOKEN}}`) {{
+      return new Response('{{"error":"Unauthorized"}}', {{ status: 401 }});
+    }}
+    const list = await env.REPLIES_KV.list({{ prefix: "reply:" }});
+    return new Response(JSON.stringify({{ senders: list.keys.map(k => k.name.slice(6)) }}), {{ status: 200 }});
+  }}
+}};'''
 
 meta = json.dumps({
     "main_module": "worker.js",
@@ -72,7 +84,7 @@ mp = (
 cf("PUT", f"/accounts/{acc_id}/workers/scripts/nomadik-reply-tracker", mp, f"multipart/form-data; boundary={bnd}")
 cf("POST", f"/accounts/{acc_id}/workers/scripts/nomadik-reply-tracker/subdomain", {"enabled": True})
 worker_url = f"https://nomadik-reply-tracker.{sub}.workers.dev"
-print(f"[+] Worker deployed: {worker_url}")
+print(f"[+] Worker deployed: {worker_url} (forwarding -> {FORWARD_DEST})")
 
 rules = cf("GET", f"/zones/{zone_id}/email/routing/rules")
 existing = next(
