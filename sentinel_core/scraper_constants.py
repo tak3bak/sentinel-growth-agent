@@ -193,6 +193,7 @@ EXCLUDED_DOMAINS = {
     "amazon.com",
     "ameritas.com",
     "angi.com",
+    "anthropic.com",
     "apple.com",
     "assetliving.com",
     "aurorasolar.com",
@@ -207,6 +208,7 @@ EXCLUDED_DOMAINS = {
     "care.com",
     "ceoworld.biz",
     "chamberofcommerce.com",
+    "cisco.com",
     "cloudflare.com",
     "collegefootballnetwork.com",
     "companydata.com",
@@ -222,6 +224,7 @@ EXCLUDED_DOMAINS = {
     "findlaw.com",
     "freemanspogli.com",
     "future.loans",
+    "gartner.com",
     "github.com",
     "glassdoor.com",
     "godaddy.com",
@@ -232,7 +235,9 @@ EXCLUDED_DOMAINS = {
     "homeriver.com",
     "huffpost.com",
     "huggingface.co",
+    "ibm.com",
     "indeed.com",
+    "infobip.com",
     "instagram.com",
     "ipropertymanagement.com",
     "journalstar.com",
@@ -247,13 +252,17 @@ EXCLUDED_DOMAINS = {
     "mclaneco.com",
     "medium.com",
     "medvet.com",
+    "meta.com",
     "microsoft.com",
     "newsweek.com",
     "nextdoor.com",
     "nomadik.site",
     "npmjs.com",
+    "nvidia.com",
     "nypost.com",
     "oldrepublictitle.com",
+    "openai.com",
+    "oracle.com",
     "palmetto.com",
     "pets.care",
     "pinterest.com",
@@ -263,9 +272,12 @@ EXCLUDED_DOMAINS = {
     "reddit.com",
     "runpod.io",
     "rxo.com",
+    "salesforce.com",
     "saundersinc.com",
+    "shopify.com",
     "squarespace.com",
     "stewart.com",
+    "stripe.com",
     "substack.com",
     "superlawyers.com",
     "swinerton.com",
@@ -278,6 +290,7 @@ EXCLUDED_DOMAINS = {
     "transwestern.com",
     "twitter.com",
     "upcounsel.com",
+    "vercel.com",
     "verily.com",
     "wealthofgeeks.com",
     "wellnessliving.com",
@@ -299,7 +312,60 @@ EXCLUDED_DOMAINS = {
 
 NON_PROD_LABELS = {"staging", "stage", "dev", "test", "qa", "uat", "sandbox"}
 PREFERRED_PREFIXES = ("founder@", "ceo@", "cto@", "ciso@", "owner@", "president@", "ops@", "it@", "admin@", "hello@", "contact@", "support@", "team@", "info@")
-EXCLUDED_EMAIL_PREFIXES = ("security@", "abuse@", "postmaster@", "hostmaster@", "noc@", "noreply@", "no-reply@")
+EXCLUDED_EMAIL_PREFIXES = (
+    "security@",
+    "disclosure@",
+    "responsibledisclosure@",
+    "responsible.disclosure@",
+    "bugbounty@",
+    "bug-bounty@",
+    "vuln@",
+    "vulnerability@",
+    "csirt@",
+    "cert@",
+    "psirt@",
+    "infosec@",
+    "abuse@",
+    "postmaster@",
+    "hostmaster@",
+    "noc@",
+    "noreply@",
+    "no-reply@",
+    "donotreply@",
+    "do-not-reply@",
+    "privacy@",
+    "dpo@",
+    "legal@",
+    "dmca@",
+    "unsubscribe@",
+    "stateremoval@",
+    "accolades@",
+    "careers@",
+    "career@",
+    "jobs@",
+)
+PLACEHOLDER_LOCAL_PARTS = {
+    "firstname.lastname",
+    "first.last",
+    "first_last",
+    "yourname",
+    "your.name",
+    "your_name",
+    "name",
+    "example",
+    "user",
+    "test",
+    "johndoe",
+    "john.doe",
+    "janedoe",
+    "jane.doe",
+    "someone",
+    "nobody",
+    "email",
+    "placeholder",
+}
+PHONE_PREFIX_RE = re.compile(r"^[0-9]{5,}")
+
 GENERIC_TITLES = {
     "welcome",
     "welcome!",
@@ -320,3 +386,22 @@ GENERIC_TITLES = {
 
 DOMAIN_RE = re.compile(r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def email_rejection_reason(email: str) -> str | None:
+    """Return a non-empty reason if email is a disclosure, role, placeholder, or phone-prefixed address."""
+    cleaned = (email or "").strip().lower()
+    if not cleaned or "@" not in cleaned or not EMAIL_RE.match(cleaned):
+        return "invalid_email_format"
+    if cleaned.endswith((".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp")):
+        return "asset_filename_match"
+    if cleaned.startswith(EXCLUDED_EMAIL_PREFIXES):
+        return f"excluded_prefix:{cleaned.split('@', 1)[0]}"
+    local = cleaned.split("@", 1)[0]
+    if len(local) > 48:
+        return "local_part_too_long"
+    if local in PLACEHOLDER_LOCAL_PARTS:
+        return f"placeholder_local:{local}"
+    if PHONE_PREFIX_RE.match(local):
+        return f"phone_prefixed_local:{local[:12]}"
+    return None

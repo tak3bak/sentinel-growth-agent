@@ -20,6 +20,7 @@ from .scraper_constants import (
     EXCLUDED_DOMAINS,
     MAX_NEW_LEADS,
     REQUIRE_VERIFIED_EMAIL,
+    email_rejection_reason,
 )
 
 BLOCKED_ENTERPRISE_DOMAINS = {
@@ -33,20 +34,13 @@ BLOCKED_ENTERPRISE_DOMAINS = {
     "crunchbase.com",
     "g2.com",
     "capterra.com",
-}
-
-DISQUALIFIED_ROLE_PREFIXES = {
-    "privacy",
-    "stateremoval",
-    "accolades",
-    "abuse",
-    "postmaster",
-    "noreply",
-    "no-reply",
-    "donotreply",
-    "legal",
-    "dmca",
-    "unsubscribe",
+    "openai.com",
+    "vercel.com",
+    "gartner.com",
+    "infobip.com",
+    "anthropic.com",
+    "stripe.com",
+    "shopify.com",
 }
 
 
@@ -75,10 +69,10 @@ def _should_skip_pre_scan(domain: str, email_hint: str = "") -> str | None:
         return "blocklisted_domain"
 
     em = (email_hint or "").strip().lower()
-    if em and "@" in em:
-        local = em.split("@", 1)[0]
-        if local in DISQUALIFIED_ROLE_PREFIXES:
-            return f"role_mailbox:{local}"
+    if em:
+        reason = email_rejection_reason(em)
+        if reason:
+            return reason
         if hasattr(BLOCKLIST, "is_blocked") and BLOCKLIST.is_blocked(em):
             return "blocklisted_email"
 
@@ -113,8 +107,13 @@ def sync_brevo_bounces(db_path: Path) -> int:
     updated = 0
     for em in bounced_emails:
         cursor.execute(
-            "UPDATE leads SET status='BOUNCED' WHERE LOWER(contact_email)=? AND status NOT IN ('BOUNCED', 'CONVERTED');",
-            (em,),
+            """
+            UPDATE leads
+            SET status='BOUNCED'
+            WHERE (LOWER(email)=? OR LOWER(contact_email)=? OR LOWER(recipient_email)=?)
+              AND status NOT IN ('BOUNCED', 'CONVERTED');
+            """,
+            (em, em, em),
         )
         updated += cursor.rowcount
     conn.commit()
@@ -140,9 +139,11 @@ def _probe_candidate(pair: tuple[str, str]) -> tuple[str, str, str] | None:
     company_name, scraped_email = enrich_domain_metadata(clean_domain)
     contact = explicit_clean or (scraped_email or "").strip().lower()
 
-    if contact and "@" in contact and contact.split("@", 1)[0] in DISQUALIFIED_ROLE_PREFIXES:
-        logging.debug(f"Skipped {clean_domain}: role mailbox {contact}")
-        return None
+    if contact:
+        reject_reason = email_rejection_reason(contact)
+        if reject_reason:
+            logging.debug(f"Skipped {clean_domain}: {reject_reason} ({contact})")
+            return None
 
     if not contact:
         if REQUIRE_VERIFIED_EMAIL:

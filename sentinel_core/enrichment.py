@@ -8,13 +8,12 @@ from urllib.request import Request, urlopen
 from .scraper_constants import (
     DISCOVERY_KEYWORDS,
     DOMAIN_RE,
-    EMAIL_RE,
     EXCLUDED_DOMAINS,
-    EXCLUDED_EMAIL_PREFIXES,
     GENERIC_TITLES,
     NON_PROD_LABELS,
     PREFERRED_PREFIXES,
     VERIFY_DNS,
+    email_rejection_reason,
 )
 
 
@@ -81,10 +80,7 @@ def enrich_domain_metadata(domain: str, timeout: float = 4.5) -> tuple[str, str]
         "/contact-us",
         "/about",
         "/team",
-        "/security",
         "/docs",
-        "/.well-known/security.txt",
-        "/privacy",
     )
     for path in probe_paths:
         url = f"https://{domain}{path}"
@@ -122,11 +118,7 @@ def enrich_domain_metadata(domain: str, timeout: float = 4.5) -> tuple[str, str]
 
         for match in email_pattern.findall(decoded_html):
             cleaned = match.lower().strip(".")
-            if (
-                EMAIL_RE.match(cleaned)
-                and not cleaned.startswith(EXCLUDED_EMAIL_PREFIXES)
-                and not cleaned.endswith((".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp"))
-            ):
+            if email_rejection_reason(cleaned) is None:
                 found_emails.add(cleaned)
 
         if found_emails and raw_company_name and raw_company_name.lower() not in GENERIC_TITLES:
