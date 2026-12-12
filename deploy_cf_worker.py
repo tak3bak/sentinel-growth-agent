@@ -82,6 +82,7 @@ mp = (
 ).encode()
 
 cf("PUT", f"/accounts/{acc_id}/workers/scripts/nomadik-reply-tracker", mp, f"multipart/form-data; boundary={bnd}")
+cf("PUT", f"/accounts/{acc_id}/workers/scripts/nomadik-reply-tracker/secrets", {"name": "SYNC_TOKEN", "text": sync_tok, "type": "secret_text"})
 cf("POST", f"/accounts/{acc_id}/workers/scripts/nomadik-reply-tracker/subdomain", {"enabled": True})
 worker_url = f"https://nomadik-reply-tracker.{sub}.workers.dev"
 print(f"[+] Worker deployed: {worker_url} (forwarding -> {FORWARD_DEST})")

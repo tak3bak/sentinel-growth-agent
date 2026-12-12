@@ -1,5 +1,5 @@
-from sentinel_core.db import connect_db
 #!/usr/bin/env python3
+from sentinel_core.db import connect_db
 import email, imaplib, json, os, re, urllib.request
 from datetime import datetime, timedelta, timezone
 from email.header import decode_header
@@ -16,14 +16,17 @@ FREE = {
 }
 
 
-def load_env():
+def load_env(override=True):
     if not ENV_PATH.exists():
         return
     for raw in ENV_PATH.read_text(encoding="utf-8").splitlines():
         s = raw.strip()
         if s and not s.startswith("#") and "=" in s:
             k, v = s.split("=", 1)
-            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+            key = k.strip()
+            val = v.strip().strip('"').strip("'")
+            if override or key not in os.environ:
+                os.environ[key] = val
 
 
 def dec(val):
